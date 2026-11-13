@@ -1,0 +1,20 @@
+#!/bin/zsh
+# Builds a universal (Apple Silicon + Intel) ATPresets.app and packs it into dist/ATPresets-<version>.dmg
+set -euo pipefail
+cd "$(dirname "$0")"
+VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
+swift build -c release --arch arm64 --arch x86_64
+STAGE=$(mktemp -d)
+APP="$STAGE/ATPresets.app"
+mkdir -p "$APP/Contents/MacOS"
+cp .build/release/ATPresets "$APP/Contents/MacOS/ATPresets"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+codesign --force --deep --sign - "$APP"
+ln -s /Applications "$STAGE/Applications"
+cp "Resources/READ ME FIRST.txt" "$STAGE/"
+mkdir -p dist
+DMG="dist/ATPresets-$VERSION.dmg"
+rm -f "$DMG"
+hdiutil create -volname "ATPresets $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+rm -rf "$STAGE"
+echo "Created $PWD/$DMG ($(du -h "$DMG" | cut -f1)) — archs: $(lipo -archs .build/release/ATPresets)"

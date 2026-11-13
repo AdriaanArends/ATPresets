@@ -1,0 +1,811 @@
+import AppKit
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ModeBar()
+            Divider()
+            // Every pane must be height-flexible; otherwise, when the list/editor is empty the split
+            // view shrinks to its content and the whole layout floats in the middle of the window.
+            mainSplit
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .navigationTitle("ATPresets — \(model.setlistTitle)\(model.setlistDirty ? " •" : "")")
+    }
+
+    @ViewBuilder
+    private var mainSplit: some View {
+        if model.isLive {
+            // SHOW mode: setlist + the stage view, with a collapsible MIDI Monitor underneath.
+            HSplitView {
+                PresetListView()
+                    .frame(minWidth: 180, idealWidth: 220, maxWidth: 340, maxHeight: .infinity)
+                Group {
+                    if model.showMonitor {
+                        VSplitView {
+                            ShowView().frame(minHeight: 380, maxHeight: .infinity)
+                            // Capped so the stage info always keeps most of the height.
+                            MonitorView().frame(minHeight: 110, idealHeight: 180, maxHeight: 260)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            ShowView()
+                            Divider()
+                            MonitorCollapsedBar()
+                        }
+                    }
+                }
+                .frame(minWidth: 600, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            editSplit
+        }
+    }
+
+    private var editSplit: some View {
+        HSplitView {
+            PresetListView()
+                .frame(minWidth: 180, idealWidth: 220, maxWidth: 340, maxHeight: .infinity)
+            PresetEditorView()
+                .frame(minWidth: 420, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if model.showMonitor {
+                    VSplitView {
+                        SetupView().frame(minHeight: 220, idealHeight: 380)
+                        MonitorView().frame(minHeight: 160)
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        SetupView()
+                        Divider()
+                        MonitorCollapsedBar()
+                    }
+                }
+            }
+            .frame(minWidth: 380, idealWidth: 460, maxHeight: .infinity)
+        }
+    }
+}
+
+// MARK: - Mode bar
+
+struct ModeBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Picker("", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
+                Text("PRESET").tag(AppMode.preset)
+                Text("SHOW").tag(AppMode.show)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 200)
+            .help("⌘1 Preset mode · ⌘2 Show mode")
+            if model.isLive {
+                Label("LIVE — changes and preset switches are sent", systemImage: "dot.radiowaves.left.and.right")
+                    .foregroundStyle(.red)
+            } else {
+                Text("Editing — nothing is sent until you press Test")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .font(.callout)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(model.isLive ? Color.red.opacity(0.10) : Color.clear)
+    }
+}
+
+// MARK: - Preset list
+
+struct PresetListView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SetlistBar()
+            Divider()
+            // Clicking empty space in the list reports a nil selection; ignore it so a preset stays selected.
+            List(selection: Binding(get: { model.selectedID }, set: { if let id = $0 { model.select(id) } })) {
+                ForEach(Array(model.presets.enumerated()), id: \.element.id) { i, p in
+                    HStack {
+                        Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                        Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1)
+                        if !p.notes.isEmpty { Spacer(); Image(systemName: "note.text").foregroundStyle(.secondary) }
+                    }
+                    .tag(p.id)
+                }
+                .onMove { model.movePresets(from: $0, to: $1) }
+            }
+            Divider()
+            HStack(spacing: 4) {
+                Button { model.addPreset() } label: { Image(systemName: "plus") }.help("Add preset")
+                Button { model.duplicatePreset() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicate preset")
+                Button { model.deleteSelected() } label: { Image(systemName: "minus") }.help("Delete preset")
+                    .disabled(model.selectedID == nil)
+                Spacer()
+                Button { model.previous() } label: { Image(systemName: "chevron.up") }.help("Previous preset (⌘[)")
+                Button { model.next() } label: { Image(systemName: "chevron.down") }.help("Next preset (⌘])")
+            }
+            .buttonStyle(.borderless)
+            .padding(8)
+        }
+    }
+}
+
+// MARK: - Preset editor
+
+struct PresetEditorView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let p = model.selectedPreset {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 8) {
+                            FilteredTextField(
+                                text: Binding(get: { p.name }, set: { v in model.updateSelected { $0.name = Preset.clampName(v) } }),
+                                placeholder: "Preset name (max \(Preset.maxNameLength) characters)",
+                                filter: { Preset.clampName($0.replacingOccurrences(of: "\n", with: " ")) },
+                                font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .title3).pointSize),
+                                resetKey: p.id)
+                            HStack {
+                                Toggle("Send Program Change on recall", isOn: Binding(
+                                    get: { p.programChange != nil },
+                                    set: { on in model.updateSelected { $0.programChange = on ? ($0.programChange ?? 0) : nil } }))
+                                if let pc = p.programChange {
+                                    Stepper("PC \(pc)", value: Binding(get: { pc }, set: { v in model.updateSelected { $0.programChange = v } }), in: 0...127)
+                                }
+                                Spacer()
+                                if model.isLive {
+                                    Button("Send preset  ⌘R") { model.sendCurrent() }
+                                } else {
+                                    Button { model.sendCurrent() } label: {
+                                        Label("Test Preset", systemImage: "paperplane")
+                                    }
+                                    .help("Sends every enabled parameter of this preset once, to check it works")
+                                }
+                            }
+                            BypassButton()
+                        }
+                        .padding(4)
+                    }
+
+                    GroupBox("Auto-Tune parameters") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                                ForEach(model.config.params.filter(\.enabled)) { def in
+                                    ParamRow(def: def)
+                                }
+                            }
+                            let disabled = model.config.params.filter { !$0.enabled }
+                            if !disabled.isEmpty {
+                                Toggle("Show \(disabled.count) disabled parameters (enable them in CC Map)", isOn: Binding(
+                                    get: { model.showDisabledParams }, set: { model.showDisabledParams = $0 }))
+                                    .toggleStyle(.checkbox).controlSize(.small).foregroundStyle(.secondary)
+                                if model.showDisabledParams {
+                                    Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                                        ForEach(disabled) { def in ParamRow(def: def) }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(4)
+                    }
+
+                    GroupBox {
+                        LimitedTextEditor(
+                            text: Binding(get: { p.notes }, set: { v in model.updateSelected { $0.notes = Preset.clampNotes(v) } }),
+                            limit: Preset.maxNotesLength)
+                            .padding(6)
+                            .background(Color(nsColor: .textBackgroundColor))
+                            .overlay(alignment: .topLeading) {
+                                if p.notes.isEmpty {
+                                    Text("Write notes for this preset…")
+                                        .foregroundStyle(.tertiary)
+                                        .padding(.horizontal, 11).padding(.vertical, 6)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
+                            .frame(minHeight: 100)
+                    } label: {
+                        HStack {
+                            Text("Notes")
+                            Spacer()
+                            Text("\(p.notes.count) / \(Preset.maxNotesLength)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(p.notes.count >= Preset.maxNotesLength ? .red : .secondary)
+                        }
+                    }
+                }
+                .padding(12)
+            }
+        } else {
+            ContentUnavailableView(model.presets.isEmpty ? "Setlist is empty" : "No preset selected",
+                                   systemImage: "slider.horizontal.3",
+                                   description: Text("Add a preset with + in the list."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct ParamRow: View {
+    @Environment(AppModel.self) private var model
+    let def: ParamDef
+
+    var body: some View {
+        let value = Binding<Double>(get: { model.value(def) }, set: { model.setValue(def, $0) })
+        GridRow {
+            Text(def.name)
+                .foregroundStyle(def.enabled ? .primary : .tertiary)
+            Group {
+                switch def.kind {
+                case .continuous:
+                    Slider(value: value, in: def.min...def.max).controlSize(.small)
+                case .discrete:
+                    Picker("", selection: Binding<Int>(get: { Int(model.value(def)) }, set: { model.setValue(def, Double($0)) })) {
+                        ForEach(def.options.indices, id: \.self) { Text(def.options[$0]).tag($0) }
+                    }
+                    .labelsHidden()
+                case .toggle:
+                    Toggle("", isOn: Binding(get: { model.value(def) >= 0.5 }, set: { model.setValue(def, $0 ? 1 : 0) }))
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(minWidth: 160)
+            Group {
+                if def.kind == .continuous {
+                    HStack(spacing: 4) {
+                        NumberField(value: value, decimals: def.decimals).frame(width: 56)
+                        Text(def.unit).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+            }
+            .frame(width: 100, alignment: .leading)
+            Text(def.enabled ? "CC\(def.cc)" : "off")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.trailing)
+        }
+        .disabled(!def.enabled)
+    }
+}
+
+/// Plain numeric text field (commits on Return / focus loss).
+struct NumberField: View {
+    @Binding var value: Double
+    var decimals: Int = 0
+
+    var body: some View {
+        TextField("", value: $value, format: .number.precision(.fractionLength(decimals)).grouping(.never))
+            .multilineTextAlignment(.trailing)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+    }
+}
+
+/// Digits-only integer field: max 3 characters (or fewer if the range is smaller, e.g. 1–16 → 2),
+/// clamped to `range`. Can be emptied while typing; reverts to the current value when editing ends.
+struct IntField: View {
+    @Binding var value: Int
+    var range: ClosedRange<Int>
+    var width: CGFloat = 40
+
+    /// Keeps only ASCII digits 0–9 (rejects letters, signs, spaces, "٣" etc.) and caps the length.
+    static func sanitize(_ s: String, maxDigits: Int) -> String {
+        String(s.filter { $0.isASCII && $0.isNumber }.prefix(maxDigits))
+    }
+
+    var body: some View {
+        let maxDigits = min(3, String(range.upperBound).count)
+        FilteredTextField(
+            text: Binding(get: { String(value) },
+                          set: { if let v = Int($0) { value = min(max(v, range.lowerBound), range.upperBound) } }),
+            filter: { IntField.sanitize($0, maxDigits: maxDigits) },
+            font: .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+            alignment: .right,
+            controlSize: .small)
+            .frame(width: width)
+    }
+}
+
+/// Plain-text editor that refuses input beyond `limit` characters. A paste is cut to whatever
+/// still fits. (SwiftUI's TextEditor can't reliably reject input — the extra text stays visible.)
+struct LimitedTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    var limit: Int
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        let tv = scroll.documentView as! NSTextView
+        tv.delegate = context.coordinator
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.allowsUndo = true
+        tv.drawsBackground = false
+        tv.font = .systemFont(ofSize: NSFont.systemFontSize)
+        tv.textColor = .textColor
+        tv.textContainerInset = NSSize(width: 0, height: 0)
+        tv.textContainer?.lineFragmentPadding = 5
+        tv.string = text
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let tv = scroll.documentView as? NSTextView else { return }
+        if tv.string != text { tv.string = text }   // e.g. another preset selected
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: LimitedTextEditor
+        init(_ p: LimitedTextEditor) { parent = p }
+
+        func textView(_ tv: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            guard let repl = replacementString else { return true }   // attribute-only change
+            let current = tv.string as NSString
+            let result = current.replacingCharacters(in: range, with: repl)
+            if result.count <= parent.limit { return true }
+            // Too long: insert only the part that fits (if any), then reject the original edit.
+            let room = parent.limit - (result.count - repl.count)
+            if room > 0 { tv.insertText(String(repl.prefix(room)), replacementRange: range) }
+            NSSound.beep()
+            return false
+        }
+
+        func textDidChange(_ n: Notification) {
+            guard let tv = n.object as? NSTextView else { return }
+            if tv.string != parent.text { parent.text = tv.string }
+        }
+    }
+}
+
+/// NSTextField that filters every edit (typing and paste) before it reaches the binding.
+/// SwiftUI's TextField can't reliably reject input: if the filtered value equals the old one,
+/// the view isn't refreshed and the rejected characters stay visible.
+struct FilteredTextField: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder = ""
+    var filter: (String) -> String
+    var font: NSFont = .systemFont(ofSize: NSFont.systemFontSize)
+    var alignment: NSTextAlignment = .left
+    var controlSize: NSControl.ControlSize = .regular
+    /// When this changes (e.g. a different preset is selected) the text is replaced even mid-edit.
+    var resetKey: AnyHashable? = nil
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = NSTextField(string: text)
+        f.placeholderString = placeholder
+        f.font = font
+        f.alignment = alignment
+        f.controlSize = controlSize
+        f.bezelStyle = .roundedBezel
+        f.isBezeled = true
+        f.lineBreakMode = .byClipping
+        f.usesSingleLineMode = true
+        f.cell?.isScrollable = true
+        f.delegate = context.coordinator
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        context.coordinator.resetKey = resetKey
+        return f
+    }
+
+    func updateNSView(_ f: NSTextField, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        let keyChanged = c.resetKey != resetKey
+        c.resetKey = resetKey
+        if (keyChanged || f.currentEditor() == nil) && f.stringValue != text {
+            f.stringValue = text
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: FilteredTextField
+        var resetKey: AnyHashable?
+        init(_ p: FilteredTextField) { parent = p }
+
+        func controlTextDidChange(_ n: Notification) {
+            guard let f = n.object as? NSTextField else { return }
+            let filtered = parent.filter(f.stringValue)
+            if filtered != f.stringValue { f.stringValue = filtered }
+            if filtered != parent.text { parent.text = filtered }
+        }
+
+        func controlTextDidEndEditing(_ n: Notification) {
+            guard let f = n.object as? NSTextField else { return }
+            if f.stringValue != parent.text { f.stringValue = parent.text }   // e.g. emptied number field
+        }
+    }
+}
+
+// MARK: - Setup (tabs are built lazily: only the visible one exists)
+
+enum SetupTab: String, CaseIterable { case connections = "Connections", ccMap = "CC Map" }
+
+struct SetupView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            Picker("", selection: $model.setupTab) {
+                ForEach(SetupTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(8)
+            Divider()
+            ScrollView {
+                Group {
+                    switch model.setupTab {
+                    case .connections: ConnectionsView()
+                    case .ccMap: CCMapView()
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+struct ConnectionsView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("Output (to UAD Console)") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Send to", selection: Binding(get: { model.config.outputUniqueID }, set: { model.setOutput($0) })) {
+                        Text("None").tag(Int32?.none)
+                        ForEach(model.destinations) { d in
+                            Text(d.isIAC ? "\(d.name)  (IAC)" : d.name).tag(Int32?.some(d.uniqueID))
+                        }
+                        if model.output == nil, let name = model.config.outputName {
+                            Text("\(name) (offline)").tag(model.config.outputUniqueID)
+                        }
+                    }
+                    if !model.hasIAC {
+                        Label("No IAC Driver bus is online.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                        Text("Audio MIDI Setup → Window → Show MIDI Studio → double-click IAC Driver → tick “Device is online”.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Open Audio MIDI Setup") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Audio MIDI Setup.app"))
+                        }
+                    }
+                    if let err = model.midiError { Text(err).foregroundStyle(.red) }
+                }
+                .padding(4)
+            }
+
+            ConsoleLinkView()
+
+            GroupBox("Remote inputs (controllers & IAC buses)") {
+                VStack(alignment: .leading, spacing: 4) {
+                    if model.remoteCandidates.isEmpty {
+                        Text("No MIDI controller detected — plug one in, it appears here automatically.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(model.remoteCandidates) { c in
+                        HStack {
+                            Toggle(isOn: Binding(get: { model.isRemoteEnabled(c) }, set: { model.setRemoteEnabled(c, $0) })) {
+                                Text(c.name)
+                            }
+                            .toggleStyle(.checkbox)
+                            if c.isIAC { Text("IAC").font(.caption).foregroundStyle(.secondary) }
+                            Spacer()
+                            Image(systemName: "circle.fill").font(.caption2)
+                                .foregroundStyle(model.isRemoteEnabled(c) ? .green : .secondary)
+                        }
+                    }
+                    if let out = model.output {
+                        Text("\(out.name) is the output bus — never listened to, so nothing can loop back.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Inputs only trigger mapped actions; nothing is passed through to the output.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+            }
+
+            GroupBox("Remote mapping") {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(RemoteAction.allCases) { a in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(a.label).lineLimit(1)
+                                Spacer()
+                                Text(model.config.mappings[a.rawValue]?.label ?? "not mapped")
+                                    .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            HStack(spacing: 6) {
+                                Picker("", selection: Binding(get: { model.behavior(for: a) }, set: { model.setBehavior($0, for: a) })) {
+                                    ForEach(TriggerBehavior.allCases, id: \.self) { Text($0.label).tag($0) }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .fixedSize()
+                                .help("Momentary: acts on press, release ignored. Toggle: for latching buttons — every press acts" +
+                                      (a == .toggleBypass ? "; button on = bypassed, off = active." : "."))
+                                Spacer()
+                                if model.learning == a {
+                                    Button("Cancel") { model.learning = nil }.tint(.orange)
+                                } else {
+                                    Button("Learn") { model.learning = a }
+                                }
+                                Button { model.clearMapping(a) } label: { Image(systemName: "xmark") }
+                                    .buttonStyle(.borderless)
+                                    .disabled(model.config.mappings[a.rawValue] == nil)
+                                    .help("Clear mapping")
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.vertical, 2)
+                        if a != RemoteAction.allCases.last { Divider() }
+                    }
+                    if let a = model.learning {
+                        Text("Press a button / key on your controller for “\(a.label)”…")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    Text("Match each button's type on your controller: Momentary = sends on when pressed, off when released. Toggle = latching button that alternates on/off with each press.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(4)
+            }
+
+            GroupBox("Test send (raw CC)") {
+                HStack(spacing: 6) {
+                    Text("CC"); IntField(value: $model.testCC, range: 0...127)
+                    Text("Value"); IntField(value: $model.testValue, range: 0...127)
+                    Text("Ch"); IntField(value: $model.testChannel, range: 1...16, width: 32)
+                    Spacer()
+                    Button("Send") { model.sendRaw(cc: model.testCC, value: model.testValue, channel: model.testChannel) }
+                }
+                .padding(4)
+            }
+        }
+    }
+}
+
+struct CCMapView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Enter the same CC numbers in Auto-Tune › Preferences › MIDI Control Assignments, and set its MIDI Input Channel to match (or Omni).")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("MIDI Channel")
+                Picker("", selection: Binding(get: { model.paramChannel }, set: { model.setParamChannel($0) })) {
+                    ForEach(1...16, id: \.self) { Text("\($0)").tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 70)
+                Spacer()
+            }
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
+                GridRow {
+                    Text("Send").font(.caption).foregroundStyle(.secondary)
+                    Text("Parameter").font(.caption).foregroundStyle(.secondary)
+                    Text("CC").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(model.config.params) { def in
+                    GridRow {
+                        Toggle("", isOn: Binding(get: { def.enabled }, set: { v in model.updateParam(def.id) { $0.enabled = v } }))
+                            .labelsHidden()
+                        Text(def.name)
+                        IntField(value: Binding(get: { def.cc }, set: { v in model.updateParam(def.id) { $0.cc = v } }), range: 0...127)
+                    }
+                }
+            }
+            Divider()
+            HStack {
+                Text("Program Change channel")
+                IntField(value: Binding(get: { model.config.programChangeChannel },
+                                        set: { model.config.programChangeChannel = $0; model.scheduleSave() }),
+                         range: 1...16, width: 32)
+            }
+            HStack {
+                Button("Reset CC map") { model.resetParamMap() }
+                Spacer()
+                Button("Show data folder") { model.revealDataFolder() }
+            }
+            Text("Advanced: option lists, ranges and explicit per-option CC values (optionValues) can be edited in config.json while the app is closed.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Auto-Tune bypass
+
+struct BypassButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let status = model.bypassStatus
+        HStack(spacing: 10) {
+            Button { model.toggleBypass() } label: {
+                Label(title(status), systemImage: "power")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(tint(status))
+            .disabled(status == .unavailable)
+            .help("Toggles the Bypass switch inside Auto-Tune via UAD Console (⌘B)")
+        }
+        if status == .unavailable {
+            Text(model.consoleState == .connected
+                 ? "No Auto-Tune instance selected — see Connections › UAD Console."
+                 : "UAD Console not reachable — bypass needs UAD Console running on this Mac.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func title(_ s: AppModel.BypassStatus) -> String {
+        switch s {
+        case .unavailable: return "Auto-Tune Bypass (unavailable)"
+        case .active: return "Auto-Tune ACTIVE — click to bypass  ⌘B"
+        case .bypassed: return "Auto-Tune BYPASSED — click to activate  ⌘B"
+        case .mixed: return "Auto-Tune bypass MIXED — click to bypass all  ⌘B"
+        }
+    }
+
+    private func tint(_ s: AppModel.BypassStatus) -> Color {
+        switch s {
+        case .unavailable: return .gray
+        case .active: return .green
+        case .bypassed: return .red
+        case .mixed: return .orange
+        }
+    }
+}
+
+struct ConsoleLinkView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        GroupBox("UAD Console · Auto-Tune bypass") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: "circle.fill")
+                        .foregroundStyle(model.consoleState == .connected ? .green : model.consoleState == .connecting ? .yellow : .red)
+                    Text(model.consoleState == .connected ? "Connected to mixer engine (localhost:4710)"
+                         : model.consoleState == .connecting ? "Connecting…" : "UAD Console not running — retrying")
+                    Spacer()
+                    Button("Rescan") { model.rescanConsole() }.disabled(model.consoleState != .connected)
+                }
+                if model.consoleState == .connected && model.autoTunes.isEmpty {
+                    Text("No Auto-Tune plug-in found in the current Console session.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(model.autoTunes) { inst in
+                    HStack {
+                        Toggle(isOn: Binding(get: { model.isBypassTarget(inst) }, set: { model.setBypassTarget(inst, $0) })) {
+                            Text(inst.label).foregroundStyle(inst.deviceOnline ? .primary : .secondary)
+                        }
+                        .toggleStyle(.checkbox)
+                        if !inst.deviceOnline { Text("offline").font(.caption).foregroundStyle(.secondary) }
+                        Spacer()
+                        if let on = model.bypassStates[inst.bypassPath] {
+                            Text(on ? "BYPASSED" : "active")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(on ? .red : .green)
+                        }
+                    }
+                }
+            }
+            .padding(4)
+        }
+    }
+}
+
+// MARK: - Monitor
+
+/// One-line bar shown in place of the MIDI Monitor while it is collapsed.
+struct MonitorCollapsedBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack {
+            Text("MIDI Monitor").font(.headline)
+            Text("hidden · \(model.log.count) lines").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button { model.showMonitor = true } label: { Label("Show", systemImage: "chevron.up") }
+                .buttonStyle(.borderless)
+                .help("Show MIDI Monitor (⇧⌘M)")
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 8).padding(.vertical, 6)
+    }
+}
+
+struct MonitorView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("MIDI Monitor").font(.headline).lineLimit(1).fixedSize()
+                Text(model.output.map { "→ \($0.name)" } ?? "→ no output")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .layoutPriority(-1)   // the destination name shrinks first, labels never wrap
+                Spacer(minLength: 4)
+                Group {
+                    Toggle("IN", isOn: $model.config.showIncoming).help("Show messages from controllers")
+                    Toggle("Bus echo", isOn: $model.config.showBusEcho).help("Listen on IAC buses and show what actually passes through them")
+                    Toggle("Follow", isOn: $model.followLog)
+                    Toggle("Pause", isOn: $model.monitorPaused)
+                }
+                .lineLimit(1)
+                .fixedSize()
+                Button { model.clearLog() } label: { Image(systemName: "trash") }.buttonStyle(.borderless).help("Clear")
+                Button { model.showMonitor = false } label: { Image(systemName: "chevron.down") }
+                    .buttonStyle(.borderless).help("Hide MIDI Monitor (⇧⌘M)")
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(model.log) { line in
+                            Text("\(line.time)  \(line.dir.rawValue)  \(line.text)")
+                                .foregroundStyle(color(line.dir))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(line.id)
+                        }
+                    }
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(6)
+                }
+                .background(Color(nsColor: .textBackgroundColor))
+                .onChange(of: model.log.last?.id) { _, id in
+                    if model.followLog, let id { proxy.scrollTo(id, anchor: .bottom) }
+                }
+            }
+        }
+        .onChange(of: model.config.showIncoming) { model.scheduleSave() }
+        .onChange(of: model.config.showBusEcho) { model.scheduleSave() }
+    }
+
+    private func color(_ d: LogLine.Dir) -> Color {
+        switch d {
+        case .out: return .primary
+        case .inp: return .blue
+        case .bus: return .purple
+        case .uac: return .orange
+        case .sys: return .secondary
+        }
+    }
+}

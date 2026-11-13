@@ -1,0 +1,40 @@
+ATPresets — tester quick start
+==============================
+
+Requirements
+- macOS 14 (Sonoma) or newer, Apple Silicon or Intel
+- UAD Console with Antares Auto-Tune Realtime Advanced
+
+1. Install
+   Drag ATPresets into the Applications folder.
+
+2. First launch (the app is not notarized by Apple yet)
+   - Double-click ATPresets. macOS says it can't verify the developer: click "Done" (not "Move to Trash").
+   - Open System Settings › Privacy & Security, scroll down, click "Open Anyway" next to ATPresets, confirm.
+   - From then on it opens normally.
+   (Terminal alternative: xattr -dr com.apple.quarantine /Applications/ATPresets.app)
+
+3. MIDI routing (once)
+   - Audio MIDI Setup › Window › Show MIDI Studio › double-click IAC Driver › tick "Device is online".
+     Add a bus for ATPresets (e.g. "UAD CONSOLE").
+   - UAD Console › Settings › MIDI › Device: choose that IAC bus.
+   - In ATPresets › Connections › Output: choose the same bus.
+   - Auto-Tune › Preferences: set the MIDI Input Channel and MIDI Control Assignments
+     to match ATPresets › CC Map (or Omni for the channel).
+
+4. Bypass button
+   Works with UAD Console running on the same Mac (no MIDI setup needed).
+   Connections › "UAD Console · Auto-Tune bypass" shows which Auto-Tune instances it controls.
+
+5. Controllers
+   Plug in a MIDI controller (or use another IAC bus, e.g. from a Stream Deck),
+   then Connections › Remote mapping › Learn. Set Momentary/Toggle to match the button.
+
+Modes
+- PRESET: edit presets safely, nothing is sent until you press "Test Preset".
+- SHOW: changes and preset switches are sent live.
+
+When reporting a problem
+- Open the MIDI Monitor (⇧⌘M), reproduce the problem, and send a screenshot of it.
+- Your presets and settings are stored in ~/Library/Application Support/ATPresets/
+  (Setlists are in the "Setlists" folder there — one file per setlist, easy to share).
