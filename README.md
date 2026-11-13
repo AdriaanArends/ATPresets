@@ -1,6 +1,6 @@
 # ATPresets
 
-A native macOS app (Swift, SwiftUI and CoreMIDI, with no dependencies) for managing Auto-Tune presets. It sends MIDI CC through an IAC Driver bus to UAD Console, which passes it on to Antares Auto-Tune (Realtime Advanced).
+A stand alone native macOS app  for managing Auto-Tune presets in UAD Console. It sends MIDI CC through an IAC Driver bus to UAD Console, which passes it on to Antares Auto-Tune (Realtime Advanced) in the UAD Console.
 
 ## Build & run
 
