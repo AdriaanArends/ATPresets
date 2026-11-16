@@ -57,12 +57,14 @@ final class AppModel {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveNow() }
         }
+        if let out = ProcessInfo.processInfo.environment["ATPRESETS_SNAPSHOT"] { scheduleSnapshot(to: out) }
+        // Test hook: ATPRESETS_OFFLINE=1 never touches CoreMIDI or UAD Console (unit tests).
+        guard ProcessInfo.processInfo.environment["ATPRESETS_OFFLINE"] == nil else { return }
         // Defer MIDI setup until after the first frame so the window appears instantly.
         DispatchQueue.main.async { [weak self] in
             self?.startMIDI()
             self?.startConsole()
         }
-        if let out = ProcessInfo.processInfo.environment["ATPRESETS_SNAPSHOT"] { scheduleSnapshot(to: out) }
     }
 
     // MARK: - Derived
@@ -324,6 +326,8 @@ final class AppModel {
                 case .toggle:
                     if action == .toggleBypass {
                         setBypassFromRemote(ev.on)        // follow the latching button's state
+                    } else if action == .openAutoTune {
+                        setAutoTuneWindow(ev.on)          // button on = shown, off = hidden
                     } else {
                         perform(action)                   // every press (on or off) acts
                     }
@@ -339,6 +343,7 @@ final class AppModel {
         case .resend: resend()
         case .first: first()
         case .toggleBypass: toggleBypass()
+        case .openAutoTune: toggleAutoTuneWindow()
         }
     }
 
@@ -374,6 +379,7 @@ final class AppModel {
             }
         }
         console.start()
+        startAutoTuneWindowPolling()
     }
 
     func rescanConsole() { console.discover() }
@@ -396,9 +402,16 @@ final class AppModel {
         scheduleSave()
     }
 
+    /// Why bypass / plug-in window actions can't run right now (nil = they can).
+    var consoleUnavailableReason: String? {
+        if consoleState != .connected { return "UAD Console not reachable" }
+        if bypassTargets.isEmpty { return "No Auto-Tune instance selected" }
+        return nil
+    }
+
     var bypassStatus: BypassStatus {
         let t = bypassTargets
-        guard consoleState == .connected, !t.isEmpty else { return .unavailable }
+        guard consoleUnavailableReason == nil else { return .unavailable }
         let on = t.filter { bypassStates[$0.bypassPath] == true }.count
         return on == 0 ? .active : on == t.count ? .bypassed : .mixed
     }
@@ -417,20 +430,125 @@ final class AppModel {
 
     /// Toggle-button bypass: on = bypassed, off = active (absolute, so the controller LED stays in sync).
     private func setBypassFromRemote(_ on: Bool) {
-        guard consoleState == .connected, !bypassTargets.isEmpty else {
-            append(.uac, consoleState == .connected ? "Bypass: no Auto-Tune target selected" : "Bypass: UAD Console not reachable")
-            return
-        }
+        if let why = consoleUnavailableReason { append(.uac, "Bypass: \(why)"); return }
         setBypass(on)
     }
 
     func toggleBypass() {
-        let t = bypassTargets
-        guard consoleState == .connected, !t.isEmpty else {
-            append(.uac, consoleState == .connected ? "Bypass: no Auto-Tune target selected" : "Bypass: UAD Console not reachable")
+        if let why = consoleUnavailableReason { append(.uac, "Bypass: \(why)"); return }
+        setBypass(bypassStatus != .bypassed)
+    }
+
+    // MARK: - Auto-Tune plug-in window (UAD Console, via Accessibility)
+
+    enum AutoTuneWindowProblem: Equatable {
+        case unavailable(String)   // Console not reachable / no Auto-Tune selected
+        case needsPermission
+        case failed(String)        // the click itself didn't work
+
+        var text: String {
+            switch self {
+            case .unavailable(let why), .failed(let why): return why
+            case .needsPermission: return "Allow ATPresets in System Settings › Privacy & Security › Accessibility, then try again"
+            }
+        }
+    }
+
+    /// Last problem showing/hiding the window (shown under the button); nil after a success.
+    /// Precondition problems clear themselves once the precondition holds again.
+    private(set) var autoTuneWindowProblem: AutoTuneWindowProblem?
+    /// Whether an Auto-Tune target's window is open in Console (polled, so it follows manual clicks too).
+    private(set) var autoTuneWindowOpen = false
+    /// Mirrors AXIsProcessTrusted() (polled — the system doesn't notify), so views update when it changes.
+    private(set) var accessibilityTrusted = ConsoleWindowOpener.isTrusted
+    @ObservationIgnored private var autoTuneWindowPoll: Timer?
+    @ObservationIgnored private var autoTuneWindowPollInFlight = false
+
+    var autoTuneWindowTargets: [ConsoleWindowOpener.Target] {
+        bypassTargets.map {
+            ConsoleWindowOpener.Target(stripName: $0.stripName, slot: $0.slot, layout: $0.stripLayout,
+                                       device: $0.stripDevice, index: $0.stripIndex)
+        }
+    }
+
+    /// Show/hide toggle for the Auto-Tune window (button, ⌘U, momentary remote button).
+    func toggleAutoTuneWindow() { setAutoTuneWindow(nil) }
+
+    /// nil = toggle; true = show (or bring to front); false = hide. Latching remote buttons pass their state.
+    func setAutoTuneWindow(_ visible: Bool?) {
+        if let why = consoleUnavailableReason {
+            autoTuneWindowProblem = .unavailable(why)
+            append(.uac, "Auto-Tune window: \(why)")
             return
         }
-        setBypass(bypassStatus != .bypassed)
+        accessibilityTrusted = ConsoleWindowOpener.isTrusted
+        guard accessibilityTrusted else {
+            ConsoleWindowOpener.requestTrust()
+            autoTuneWindowProblem = .needsPermission
+            append(.uac, "Auto-Tune window: Accessibility permission needed")
+            return
+        }
+        let mode: ConsoleWindowOpener.Mode
+        switch visible {
+        case nil: mode = .toggle
+        case true?: mode = .show
+        case false?: mode = .hide
+        }
+        ConsoleWindowOpener.perform(autoTuneWindowTargets, mode: mode) { [weak self] outcomes in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                var problem: AutoTuneWindowProblem?
+                for o in outcomes {
+                    switch o {
+                    case .opened(let t): self.append(.uac, "Auto-Tune window “\(t)” shown")
+                    case .raised(let t): self.append(.uac, "Auto-Tune window “\(t)” brought to front")
+                    case .closed(let t): self.append(.uac, "Auto-Tune window “\(t)” hidden")
+                    case .failed(let why): self.append(.uac, "⚠︎ Auto-Tune window: \(why)"); problem = .failed(why)
+                    }
+                }
+                self.autoTuneWindowProblem = problem
+                self.refreshAutoTuneWindowState()
+            }
+        }
+    }
+
+    /// Drops a precondition problem once that precondition holds again (a failed click stays until the next try).
+    func clearResolvedAutoTuneWindowProblem() {
+        switch autoTuneWindowProblem {
+        case .unavailable?: if consoleUnavailableReason == nil { autoTuneWindowProblem = nil }
+        case .needsPermission?: if accessibilityTrusted { autoTuneWindowProblem = nil }
+        case .failed?, nil: break
+        }
+    }
+
+    /// Cheap check (window titles only) so the button label matches what's on screen.
+    /// Skipped while the previous check is still running (Console busy), so checks never pile up.
+    func refreshAutoTuneWindowState() {
+        let trusted = ConsoleWindowOpener.isTrusted
+        if accessibilityTrusted != trusted { accessibilityTrusted = trusted }
+        clearResolvedAutoTuneWindowProblem()
+        guard consoleUnavailableReason == nil else {
+            if autoTuneWindowOpen { autoTuneWindowOpen = false }
+            return
+        }
+        guard !autoTuneWindowPollInFlight else { return }
+        autoTuneWindowPollInFlight = true
+        ConsoleWindowOpener.openTargets(autoTuneWindowTargets) { [weak self] open in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.autoTuneWindowPollInFlight = false
+                guard let open else { return }
+                let now = !open.isEmpty
+                if self.autoTuneWindowOpen != now { self.autoTuneWindowOpen = now }
+            }
+        }
+    }
+
+    private func startAutoTuneWindowPolling() {
+        autoTuneWindowPoll?.invalidate()
+        autoTuneWindowPoll = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAutoTuneWindowState() }
+        }
     }
 
     func setBypass(_ on: Bool) {
@@ -516,9 +634,14 @@ final class AppModel {
         if let d = try? Data(contentsOf: Self.configURL), let c = try? dec.decode(AppConfig.self, from: d) {
             config = c
         }
+        if ParamDef.migrateParamDefs(&config.params) {
+            append(.sys, "Parameter list updated: Key and Scale send Auto-Tune's own CC values; parameters Auto-Tune can't map over MIDI were removed")
+            scheduleSave()
+        }
         config.mode = .preset   // always start in PRESET mode (editing, nothing sent)
         if let d = try? Data(contentsOf: Self.presetsURL), let lib = try? dec.decode(PresetLibrary.self, from: d) {
-            presets = lib.presets.map { var p = $0; p.name = Preset.clampName(p.name); p.notes = Preset.clampNotes(p.notes); return p }
+            if (lib.format ?? 1) < PresetFormat.current { scheduleSave() }   // rewrite in the current format
+            presets = upgraded(lib.presets, from: lib.format).map { var p = $0; p.name = Preset.clampName(p.name); p.notes = Preset.clampNotes(p.notes); return p }
             selectedID = lib.selectedID
         } else {
             var natural = Preset.fromDefaults("Natural", params: config.params)
@@ -552,6 +675,15 @@ final class AppModel {
     private(set) var savedSetlists: [String] = []
     private(set) var savedSnapshot: [Preset] = []
 
+    // Song-list import (File › Import Songs from File…, or drop a file on the window)
+    /// The import waiting for review in the sheet (nil = no sheet).
+    var importReview: SongImport?
+    private(set) var importBusy = false
+    var importError: String?
+    var importDropTargeted = false
+    /// Name offered by "Save As" for a setlist created by an import (the file's name).
+    private(set) var suggestedSetlistName: String?
+
     var currentSetlist: String? { config.currentSetlist }
     var setlistTitle: String { config.currentSetlist ?? "Untitled setlist" }
     /// Unsaved changes = presets differ from the saved file (selection doesn't count).
@@ -575,7 +707,13 @@ final class AppModel {
     private func readSetlist(_ name: String) -> SetlistFile? {
         guard let d = try? Data(contentsOf: Self.setlistURL(name)) else { return nil }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        return try? dec.decode(SetlistFile.self, from: d)
+        guard var file = try? dec.decode(SetlistFile.self, from: d) else { return nil }
+        file.presets = upgraded(file.presets, from: file.format)
+        return file
+    }
+
+    private func upgraded(_ presets: [Preset], from format: Int?) -> [Preset] {
+        PresetFormat.upgrade(presets, from: format, scale: config.params.first { $0.id == "scale" })
     }
 
     /// Saves the working preset list under `name` (overwrites) and makes it the current setlist.
@@ -593,6 +731,7 @@ final class AppModel {
         }
         config.currentSetlist = name
         savedSnapshot = presets
+        suggestedSetlistName = nil
         refreshSetlists()
         append(.sys, "Saved setlist “\(name)” (\(presets.count) presets)")
         scheduleSave()
@@ -622,6 +761,7 @@ final class AppModel {
         presets = []; selectedID = nil
         savedSnapshot = []
         config.currentSetlist = nil
+        suggestedSetlistName = nil
         lastSent.removeAll()
         append(.sys, "New blank setlist")
         scheduleSave()
@@ -644,6 +784,99 @@ final class AppModel {
         refreshSetlists()
         append(.sys, "Deleted saved setlist “\(name)”")
         scheduleSave()
+    }
+
+    // MARK: - Song-list import
+
+    /// Reads a song-list file (text, Word, RTF, CSV, PDF or image) and opens the review sheet.
+    /// Nothing changes until the import is confirmed with `applyImport()`.
+    func beginImport(_ url: URL) async {
+        guard !importBusy else { return }
+        importBusy = true
+        defer { importBusy = false }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let read = try await Task.detached(priority: .userInitiated) { try SongListReader.read(url) }.value
+            let songs = SongListParser.parse(read.text)
+            guard !songs.isEmpty else {
+                importError = "No song names were found in “\(url.lastPathComponent)”."
+                return
+            }
+            var review = SongImport(fileName: url.lastPathComponent, songs: songs, usedOCR: read.usedOCR,
+                                    replace: presets.isEmpty, templateID: nil)
+            // Importing the same list twice shouldn't double every song: start those unticked.
+            for i in review.songs.indices where isInSetlist(review.songs[i].name) { review.songs[i].include = false }
+            importReview = review
+            append(.sys, "Read \(songs.count) lines from “\(url.lastPathComponent)”\(read.usedOCR ? " (text recognition)" : "")")
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
+    func cancelImport() { importReview = nil }
+
+    /// A preset with this name (ignoring case and surrounding spaces) is already in the working setlist.
+    func isInSetlist(_ name: String) -> Bool {
+        let n = name.trimmingCharacters(in: .whitespaces).lowercased()
+        return !n.isEmpty && presets.contains { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == n }
+    }
+
+    /// Option index of the Key parameter for a pitch class (matches "C#"/"Db" etc. by sound).
+    static func keyOptionIndex(_ pitchClass: Int, in def: ParamDef) -> Int? {
+        def.options.firstIndex { SongListParser.pitchClass(of: $0) == pitchClass }
+    }
+
+    /// Option index of "Major" / "Minor" in the Scale parameter.
+    static func scaleOptionIndex(minor: Bool, in def: ParamDef) -> Int? {
+        let want = minor ? "minor" : "major"
+        return def.options.firstIndex { $0.lowercased() == want } ?? def.options.firstIndex { $0.lowercased().contains(want) }
+    }
+
+    /// The preset an imported song becomes: the template's (or default) settings, its name, its key.
+    func presetForImport(_ song: ImportedSong, template: Preset?) -> Preset {
+        var p: Preset
+        if let template {
+            p = template
+            p.id = UUID(); p.notes = ""; p.programChange = nil
+        } else {
+            p = Preset.fromDefaults("", params: config.params)
+        }
+        p.name = Preset.clampName(song.name.trimmingCharacters(in: .whitespaces))
+        if let k = song.key {
+            if let def = config.params.first(where: { $0.id == "key" }), let i = Self.keyOptionIndex(k.pitchClass, in: def) {
+                p.values[def.id] = Double(i)
+            }
+            if let def = config.params.first(where: { $0.id == "scale" }), let i = Self.scaleOptionIndex(minor: k.minor, in: def) {
+                p.values[def.id] = Double(i)
+            }
+        }
+        return p
+    }
+
+    /// Creates the presets of the reviewed import. Never sends MIDI (also not in SHOW mode).
+    /// "New setlist" replaces the working list — the caller asks about unsaved changes first.
+    @discardableResult
+    func applyImport() -> Int {
+        guard let imp = importReview else { return 0 }
+        let template = imp.templateID.flatMap { id in presets.first { $0.id == id } }
+        let new = imp.songs
+            .filter { $0.include && !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { presetForImport($0, template: template) }
+        importReview = nil
+        guard !new.isEmpty else { return 0 }
+        if imp.replace {
+            presets = []
+            savedSnapshot = []
+            config.currentSetlist = nil
+            suggestedSetlistName = SetlistFile.sanitizeName((imp.fileName as NSString).deletingPathExtension)
+        }
+        presets.append(contentsOf: new)
+        selectedID = new[0].id   // select without recalling (no MIDI)
+        lastSent.removeAll()
+        append(.sys, "Imported \(new.count) songs from “\(imp.fileName)”\(imp.replace ? " as a new setlist" : "")")
+        scheduleSave()
+        return new.count
     }
 
     func revealSetlistsFolder() {

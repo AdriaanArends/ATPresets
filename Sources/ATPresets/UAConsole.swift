@@ -18,6 +18,13 @@ final class UAConsoleClient {
         let channelName: String
         let slot: Int
         let deviceOnline: Bool
+        /// Name on the Console strip ("ANALOG 1"; stereo pairs merge: "S/PDIF", "VIRTUAL 1/2").
+        var stripName: String = ""
+        /// Where the strip sits in Console's mixer, used to click the right one when several
+        /// devices have a strip with the same name. `stripIndex` is nil for aux strips.
+        var stripLayout = StripLayout()
+        var stripDevice = 0
+        var stripIndex: Int? = nil
         var id: String { effectPath }
         var label: String { "\(deviceName) · \(channelName) · Insert \(slot + 1)" }
     }
@@ -107,7 +114,7 @@ final class UAConsoleClient {
 
     /// One recursive, property-filtered query returns every plug-in in the session (~40 ms).
     func discover() {
-        send("get /devices?recursive=1&propfilter=EffectName,Name,DeviceName,DeviceOnline")
+        send("get /devices?recursive=1&propfilter=EffectName,Name,DeviceName,DeviceOnline,Active,ChannelHidden,Stereo")
     }
 
     func setBypass(_ inst: Instance, _ on: Bool) {
@@ -129,7 +136,8 @@ final class UAConsoleClient {
 
     // MARK: Parsing
 
-    private func ingest(_ data: Data) {
+    /// Internal (not private) so tests can feed raw engine replies.
+    func ingest(_ data: Data) {
         buffer.append(data)
         while let z = buffer.firstIndex(of: 0) {
             let msg = buffer[buffer.startIndex..<z]
@@ -157,10 +165,50 @@ final class UAConsoleClient {
         d.keys.sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
     }
 
+    /// Console shows one strip per active, non-hidden input, device after device; the right half
+    /// of a stereo pair is inactive and merged into the left strip ("S/PDIF L"+"S/PDIF R" → "S/PDIF",
+    /// "VIRTUAL 1"+"VIRTUAL 2" → "VIRTUAL 1/2").
+    static func stereoStripName(_ left: String, _ right: String?) -> String {
+        if left.hasSuffix(" L"), right?.hasSuffix(" R") ?? true { return String(left.dropLast(2)) }
+        guard let right, let last = right.split(separator: " ").last else { return left }
+        return "\(left)/\(last)"
+    }
+
     static func findAutoTunes(_ devicesNode: [String: Any]) -> [Instance] {
-        var out: [Instance] = []
         let devices = children(devicesNode)
-        for d in sortedKeys(devices) {
+        let deviceKeys = sortedKeys(devices)
+
+        // Pass 1: the strips Console shows, per device: [input key: strip name].
+        var layout = StripLayout()
+        var stripNames: [[String: (name: String, index: Int)]] = []
+        for d in deviceKeys {
+            let chans = children(children(devices[d])["inputs"])
+            let keys = sortedKeys(chans)
+            var names: [String] = []
+            var byKey: [String: (name: String, index: Int)] = [:]
+            for (i, ch) in keys.enumerated() {
+                let chan = chans[ch]
+                let active = (prop(chan, "Active") as? NSNumber)?.boolValue ?? true
+                let hidden = (prop(chan, "ChannelHidden") as? NSNumber)?.boolValue ?? false
+                guard active && !hidden else { continue }
+                var name = prop(chan, "Name") as? String ?? "inputs \(ch)"
+                if (prop(chan, "Stereo") as? NSNumber)?.boolValue == true {
+                    let partner = i + 1 < keys.count ? prop(chans[keys[i + 1]], "Name") as? String : nil
+                    name = stereoStripName(name, partner)
+                }
+                byKey[ch] = (name, names.count)
+                names.append(name)
+            }
+            layout.devices.append(names)
+            stripNames.append(byKey)
+            for ch in children(children(devices[d])["auxs"]).values {
+                if let n = prop(ch, "Name") as? String { layout.auxNames.insert(n) }
+            }
+        }
+
+        // Pass 2: every Auto-Tune insert.
+        var out: [Instance] = []
+        for (di, d) in deviceKeys.enumerated() {
             let dev = devices[d]
             let devName = prop(dev, "DeviceName") as? String ?? "Device \(d)"
             let online = (prop(dev, "DeviceOnline") as? NSNumber)?.boolValue ?? true
@@ -169,6 +217,7 @@ final class UAConsoleClient {
                 for ch in sortedKeys(chans) {
                     let chan = chans[ch]
                     let chName = prop(chan, "Name") as? String ?? "\(group) \(ch)"
+                    let strip = group == "inputs" ? stripNames[di][ch] : nil
                     let fx = children(children(chan)["effects"])
                     for e in sortedKeys(fx) {
                         let eff = fx[e]
@@ -180,11 +229,19 @@ final class UAConsoleClient {
                         out.append(Instance(effectPath: ep,
                                             bypassPath: "\(ep)/parameters/\(p)/NormalizedValue/value",
                                             deviceName: devName, channelName: chName,
-                                            slot: Int(e) ?? 0, deviceOnline: online))
+                                            slot: Int(e) ?? 0, deviceOnline: online,
+                                            stripName: strip?.name ?? chName,
+                                            stripLayout: layout, stripDevice: di, stripIndex: strip?.index))
                     }
                 }
             }
         }
         return out
     }
+}
+
+/// The input strips UAD Console shows, per device in engine order, plus all aux strip names.
+struct StripLayout: Hashable, Sendable {
+    var devices: [[String]] = []
+    var auxNames: Set<String> = []
 }

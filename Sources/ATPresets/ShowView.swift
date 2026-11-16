@@ -8,19 +8,24 @@ struct ShowView: View {
     var body: some View {
         if let p = model.selectedPreset {
             VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(positionText)
-                        .font(.title3.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Text(p.name.isEmpty ? "Untitled" : p.name)
-                        .font(.system(size: 64, weight: .bold))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.4)
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(positionText)
+                            .font(.title3.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(p.name.isEmpty ? "Untitled" : p.name)
+                            .font(.system(size: 64, weight: .bold))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.4)
+                    }
+                    Spacer(minLength: 0)
+                    AutoTuneWindowButton(alignment: .trailing)
+                        .frame(maxWidth: 260, alignment: .trailing)
                 }
 
                 HStack(spacing: 16) {
                     ShowBypassTile()
-                    ShowTile(caption: "KEY", value: keyText(p), tint: .accentColor)
+                    ShowTile(caption: "KEY", value: p.keyName(model.config.params), tint: .accentColor)
                 }
                 .frame(height: 150)
 
@@ -55,17 +60,6 @@ struct ShowView: View {
     private var positionText: String {
         guard let i = model.selectedIndex else { return "" }
         return "SONG \(i + 1) / \(model.presets.count)"
-    }
-
-    /// "A Minor", "C# Major", … from the preset's Key and Scale values.
-    private func keyText(_ p: Preset) -> String {
-        let params = model.config.params
-        guard let key = params.first(where: { $0.id == "key" }) else { return "—" }
-        var s = key.display(p.values[key.id] ?? key.defaultValue)
-        if let scale = params.first(where: { $0.id == "scale" }) {
-            s += " " + scale.display(p.values[scale.id] ?? scale.defaultValue)
-        }
-        return s
     }
 }
 

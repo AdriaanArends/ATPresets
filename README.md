@@ -40,6 +40,22 @@ Building needs only the Xcode Command Line Tools. Copy `build/ATPresets.app` to 
 
   *Test send* in Connections fires a raw CC, which helps when calibrating.
 
+## Importing a song list
+
+**File › Import Songs from File… (⇧⌘I)**, or drag a file onto the window. Reads text, CSV, RTF, Word,
+PDF and photos/screenshots/scans (via macOS text recognition). Each line becomes a preset named after the
+song, with Key and Scale set from the key next to it — `Halo - Am`, `Royals (D)`, `1. Song   F# minor`,
+`Am | Song`, `Song, key: Bb`, tables, or a column of names followed by a column of keys.
+
+A review sheet opens first: untick headings, fix names or keys, choose *Current setlist* or *New setlist*,
+and optionally copy the other Auto-Tune settings from the selected preset. Songs already in the setlist
+start unticked. Importing never sends MIDI, also not in SHOW mode.
+
+## Tests
+
+`swift test` runs the unit tests (Swift Testing; works with the Command Line Tools, no Xcode needed).
+App-model tests run offline in a temporary data folder — they never touch MIDI, UAD Console or your presets.
+
 ## Auto-Tune Bypass (via UAD Console, not MIDI)
 
 Auto-Tune's in-plugin **Bypass** button has no MIDI CC, and UAD Console has no MIDI Learn. Instead, the app talks directly to Console's mixer engine (the *UA Mixer Helper* process) on `127.0.0.1:4710`. This is the same local text/JSON protocol UA's ConsoleLink app uses. It is undocumented by UA, so a future UAD update could change it.
@@ -70,4 +86,12 @@ The **Show data folder** button opens it. Option lists, ranges, and `optionValue
 | Menu | option index spread evenly over 0…127 (4 options → 0, 42, 85, 127), unless `optionValues` is set |
 | Toggle | Off = 0, On = 127 |
 
-**Check this against your setup:** Auto-Tune's manual doesn't say how it quantises CCs for menus. If Key, Scale or Input Type land on the wrong item, use *Test send* to find the CC values that select each item, and put them in `optionValues`. The Scale list currently has only Chromatic/Major/Minor; if Auto-Tune's menu is longer, add the full list in order.
+Key and Scale use Auto-Tune's own CC values (`optionValues`) instead of the even spread:
+
+| Key | C | C# | D | Eb | E | F | F# | G | Ab | A | Bb | B |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CC value | 0 | 13 | 25 | 38 | 50 | 63 | 76 | 88 | 101 | 113 | 126 | 127 |
+
+Scale offers Major (0), Minor (5) and Chromatic (10); Auto-Tune's other scales are left out.
+
+Only parameters in Auto-Tune's own *MIDI Control Assignments* are offered (Input Type, Classic Mode, Detune, Tracking and Targeting Ignores Vibrato can't be controlled over MIDI, so they aren't in the app).

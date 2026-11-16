@@ -1,5 +1,16 @@
-ATPresets — tester quick start
-==============================
+ATPresets 1.2 — tester quick start
+==================================
+
+New in 1.2
+- Show / hide Auto-Tune window now also works when Auto-Tune is on an ANALOG channel
+  (it no longer clicks the Unison preamp slot). The plug-in window opens in front while
+  ATPresets stays in front of Console's mixer and keeps the keyboard.
+- Key and Scale send Auto-Tune's own CC values. Scale offers Major, Minor and Chromatic.
+  Your existing presets keep their key and scale.
+- CC Map lists the parameters in the same order as Auto-Tune's MIDI Control Assignments.
+  Parameters Auto-Tune can't control over MIDI (Input Type, Classic Mode, Detune, Tracking,
+  Targeting Ignores Vibrato) were removed.
+- The window title shows the version and when it was built, e.g. "ATPresets 1.2 (16 Nov 2026 at 21:00)".
 
 Requirements
 - macOS 14 (Sonoma) or newer, Apple Silicon or Intel
@@ -20,19 +31,34 @@ Requirements
    - UAD Console › Settings › MIDI › Device: choose that IAC bus.
    - In ATPresets › Connections › Output: choose the same bus.
    - Auto-Tune › Preferences: set the MIDI Input Channel and MIDI Control Assignments
-     to match ATPresets › CC Map (or Omni for the channel).
+     to match ATPresets › CC Map (or Omni for the channel). The CC Map lists them in the same order.
 
 4. Bypass button
    Works with UAD Console running on the same Mac (no MIDI setup needed).
    Connections › "UAD Console · Auto-Tune bypass" shows which Auto-Tune instances it controls.
 
-5. Controllers
+5. Show / hide the Auto-Tune window
+   The "Show Auto-Tune Window" button (or ⌘U) opens and closes Auto-Tune's plug-in window in UAD Console.
+   - The first time, macOS asks to allow ATPresets under System Settings › Privacy & Security ›
+     Accessibility. Allow it and click the button again. (It clicks the Auto-Tune insert in Console for you.)
+   - The channel with Auto-Tune must be visible in Console's mixer, with the Inserts row open.
+   - The plug-in window floats in front; ATPresets stays in front of Console's mixer.
+   - After installing a newer ATPresets, macOS may need the permission again: remove ATPresets
+     from the Accessibility list, add it again.
+
+6. Import a song list
+   File › Import Songs from File… (⇧⌘I), or drag a file onto the window: a text, Word, PDF file or a
+   photo/screenshot of a setlist with song names and keys (e.g. "Halo - Am"). Check the list, then
+   import: each song becomes a preset with its Key and Scale set. Nothing is sent while importing.
+
+7. Controllers
    Plug in a MIDI controller (or use another IAC bus, e.g. from a Stream Deck),
    then Connections › Remote mapping › Learn. Set Momentary/Toggle to match the button.
+   Actions include next/previous preset, Auto-Tune bypass, and show/hide the Auto-Tune window.
 
 Modes
-- PRESET: edit presets safely, nothing is sent until you press "Test Preset".
-- SHOW: changes and preset switches are sent live.
+- PRESET: edit presets safely, nothing is sent until you press "Test Preset". The app always starts here.
+- SHOW: the stage view (song, bypass, key, notes). Preset switches are sent live.
 
 When reporting a problem
 - Open the MIDI Monitor (⇧⌘M), reproduce the problem, and send a screenshot of it.

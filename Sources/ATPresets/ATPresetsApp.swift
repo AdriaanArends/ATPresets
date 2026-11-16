@@ -34,6 +34,9 @@ struct ATPresetsApp: App {
                         Button(name) { SetlistUI.open(model, name) }
                     }
                 }
+                Divider()
+                Button("Import Songs from File…") { SetlistUI.importFromFile(model) }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Save Setlist") { SetlistUI.save(model) }.keyboardShortcut("s", modifiers: .command)
@@ -56,6 +59,7 @@ struct ATPresetsApp: App {
                 Button("Show Mode (live)") { model.setMode(.show) }.keyboardShortcut("2", modifiers: .command)
                 Divider()
                 Button("Toggle Auto-Tune Bypass") { model.toggleBypass() }.keyboardShortcut("b", modifiers: .command)
+                Button(model.autoTuneWindowOpen ? "Hide Auto-Tune Window" : "Show Auto-Tune Window") { model.toggleAutoTuneWindow() }.keyboardShortcut("u", modifiers: .command)
                 Divider()
                 Button("New Preset") { model.addPreset() }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Duplicate Preset") { model.duplicatePreset() }.keyboardShortcut("d", modifiers: .command)

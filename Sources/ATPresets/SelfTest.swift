@@ -19,11 +19,14 @@ enum SelfTest {
         check(d["retuneSpeed"]!.midiValue(for: 400) == 127, "retune 400ms -> 127")
         check(d["retuneSpeed"]!.midiValue(for: 999) == 127, "retune clamps above max")
         check(d["naturalVibrato"]!.midiValue(for: 0) == 64, "vibrato 0dB -> 64 (centre)")
-        check(d["detune"]!.midiValue(for: -100) == 0, "detune -100 -> 0")
+        check(d["naturalVibrato"]!.midiValue(for: -12) == 0, "vibrato -12dB -> 0")
         check(d["key"]!.midiValue(for: 0) == 0 && d["key"]!.midiValue(for: 11) == 127, "key C->0, B->127")
-        check(d["scale"]!.midiValue(for: 1) == 64, "scale index 1 of 3 -> 64")
-        check(d["classicMode"]!.midiValue(for: 1) == 127 && d["classicMode"]!.midiValue(for: 0) == 0, "toggle 0/127")
-        var custom = d["scale"]!; custom.optionValues = [0, 10, 20]
+        check(d["scale"]!.midiValue(for: 0) == 0 && d["scale"]!.midiValue(for: 1) == 5 && d["scale"]!.midiValue(for: 2) == 10, "scale Major 0, Minor 5, Chromatic 10")
+        check(d["key"]!.midiValue(for: 1) == 13 && d["key"]!.midiValue(for: 10) == 126, "key C# -> 13, Bb -> 126")
+        check(d["vibShape"]!.midiValue(for: 2) == 85, "vibrato shape index 2 of 4 -> 85")
+        let onOff = ParamDef(id: "t", name: "T", kind: .toggle, max: 1, cc: 1)
+        check(onOff.midiValue(for: 1) == 127 && onOff.midiValue(for: 0) == 0, "toggle 0/127")
+        var custom = d["vibShape"]!; custom.optionValues = [0, 10, 20]
         check(custom.midiValue(for: 2) == 20, "explicit optionValues override")
         let trig = MIDITrigger(MIDIMsg.cc(64, 127, channel: 3))
         check(trig?.kind == .cc && trig?.channel == 3 && trig?.number == 64, "CC press -> trigger")

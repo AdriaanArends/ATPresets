@@ -31,7 +31,7 @@ enum SetlistUI {
 
     @discardableResult
     static func saveAs(_ model: AppModel) -> Bool {
-        let suggested = model.currentSetlist.map { "\($0) copy" } ?? ""
+        let suggested = model.currentSetlist.map { "\($0) copy" } ?? model.suggestedSetlistName ?? ""
         guard let name = askName(title: "Save setlist as", message: "e.g. the artist or show name (max \(SetlistFile.maxNameLength) characters).",
                                  defaultValue: suggested) else { return false }
         if name != model.currentSetlist && model.setlistExists(name) {
@@ -47,6 +47,27 @@ enum SetlistUI {
         guard confirm("Clear all \(model.presets.count) presets from “\(model.setlistTitle)”?",
                       "This removes every preset from the list.\(extra)", ok: "Clear All", destructive: true) else { return }
         model.clearSetlist()
+    }
+
+    /// File › Import Songs from File…
+    static func importFromFile(_ model: AppModel) {
+        let panel = NSOpenPanel()
+        panel.title = "Import Songs"
+        panel.message = "Choose a song list (text, Word, PDF or a photo) with song names and keys."
+        panel.prompt = "Read Songs"
+        panel.allowedContentTypes = SongListReader.supportedTypes
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await model.beginImport(url) }
+    }
+
+    /// The review sheet's Import button.
+    static func confirmImport(_ model: AppModel) {
+        guard let imp = model.importReview else { return }
+        if imp.replace {
+            guard confirmLeavingChanges(model, action: "starting a new setlist from “\(imp.fileName)”") else { return }
+        }
+        model.applyImport()
     }
 
     static func delete(_ model: AppModel, _ name: String) {

@@ -4,6 +4,8 @@ import AppKit
 ///   ATPRESETS_SNAPSHOT=/path/prefix ATPRESETS_SCENARIO="clear,new,open:LUNA" ATPresets
 /// Captures the window after launch and after each scenario step as <prefix>-<n>-<step>.png, then quits.
 extension AppModel {
+    @MainActor private static var printedLogID = 0
+
     func scheduleSnapshot(to prefix: String) {
         let steps = (ProcessInfo.processInfo.environment["ATPRESETS_SCENARIO"] ?? "")
             .split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
@@ -31,6 +33,19 @@ extension AppModel {
         case "showmonitor": showMonitor = true
         case "show": setMode(.show)
         case "preset": setMode(.preset)
+        case "autotune": toggleAutoTuneWindow()
+        case "wait": break
+        case "front":      // make this app frontmost, as when the user clicks in it
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first { $0.isVisible }?.makeKeyAndOrderFront(nil)
+        case "zorder":     // prints this app's and Console's windows front → back, and the active app
+            Self.printZOrder()
+        case "printlog":   // prints the Console / Auto-Tune lines of the monitor log to stdout
+            for l in log where l.dir == .uac && l.id > Self.printedLogID { print(l.time, l.text) }
+            Self.printedLogID = log.last?.id ?? Self.printedLogID
+            fflush(stdout)
+        case "import": if parts.count > 1 { Task { await beginImport(URL(fileURLWithPath: parts[1])) } }
+        case "applyimport": applyImport()
         case "ccmap": setupTab = .ccMap
         case "connections": setupTab = .connections
         default: break
@@ -41,8 +56,26 @@ extension AppModel {
         }
     }
 
+    private static func printZOrder() {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        let names: [String] = list.compactMap { w in
+            let layer = w[kCGWindowLayer as String] as? Int ?? -1
+            guard (0...8).contains(layer) else { return nil }   // normal (0) and floating (3) windows
+            let pid = w[kCGWindowOwnerPID as String] as? pid_t
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let b = w[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+            if pid == me { return "ME" }
+            guard owner == "UAD Console" else { return nil }
+            return (b["Width"] ?? 0) >= 2000 ? "mixer" : "plugin[layer \(layer)]"
+        }
+        print("   z:", names.joined(separator: " > "), "| active:", NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")
+        fflush(stdout)
+    }
+
     private static func capture(to path: String) {
-        guard let view = NSApp.windows.first(where: { $0.isVisible })?.contentView,
+        let main = NSApp.windows.first { $0.isVisible && $0.sheetParent == nil }
+        guard let view = (main?.attachedSheet ?? main)?.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))

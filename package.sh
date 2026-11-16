@@ -9,6 +9,7 @@ APP="$STAGE/ATPresets.app"
 mkdir -p "$APP/Contents/MacOS"
 cp .build/release/ATPresets "$APP/Contents/MacOS/ATPresets"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :ATBuildDate string $(date -u +%Y-%m-%dT%H:%M:%SZ)" "$APP/Contents/Info.plist"   # shown in the window title
 codesign --force --deep --sign - "$APP"
 ln -s /Applications "$STAGE/Applications"
 cp "Resources/READ ME FIRST.txt" "$STAGE/"

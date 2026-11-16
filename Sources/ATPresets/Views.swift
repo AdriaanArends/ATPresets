@@ -14,7 +14,44 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .navigationTitle("ATPresets — \(model.setlistTitle)\(model.setlistDirty ? " •" : "")")
+        .navigationTitle("ATPresets \(AppInfo.label) — \(model.setlistTitle)\(model.setlistDirty ? " •" : "")")
+        // Song-list import: drop a file anywhere on the window (or File › Import Songs from File…).
+        .onDrop(of: [.fileURL], isTargeted: Binding(get: { model.importDropTargeted },
+                                                    set: { model.importDropTargeted = $0 })) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in await model.beginImport(url) }
+            }
+            return true
+        }
+        .overlay {
+            if model.importDropTargeted || model.importBusy {
+                ZStack {
+                    Color.accentColor.opacity(0.08)
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                        .padding(8)
+                    VStack(spacing: 10) {
+                        if model.importBusy { ProgressView() }
+                        Text(model.importBusy ? "Reading songs…" : "Drop to import songs and keys")
+                            .font(.title2.weight(.semibold))
+                    }
+                    .padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .sheet(item: Binding(get: { model.importReview }, set: { model.importReview = $0 })) { _ in
+            SongImportView().environment(model)
+        }
+        .alert("Import failed", isPresented: Binding(get: { model.importError != nil },
+                                                     set: { if !$0 { model.importError = nil } })) {
+            Button("OK") { model.importError = nil }
+        } message: {
+            Text(model.importError ?? "")
+        }
     }
 
     @ViewBuilder
@@ -173,6 +210,7 @@ struct PresetEditorView: View {
                                 }
                             }
                             BypassButton()
+                            AutoTuneWindowButton(alignment: .leading, fullWidth: true)
                         }
                         .padding(4)
                     }
@@ -549,7 +587,7 @@ struct ConnectionsView: View {
                                 .labelsHidden()
                                 .fixedSize()
                                 .help("Momentary: acts on press, release ignored. Toggle: for latching buttons — every press acts" +
-                                      (a == .toggleBypass ? "; button on = bypassed, off = active." : "."))
+                                      (a == .toggleBypass ? "; button on = bypassed, off = active." : a == .openAutoTune ? "; button on = window shown, off = hidden." : "."))
                                 Spacer()
                                 if model.learning == a {
                                     Button("Cancel") { model.learning = nil }.tint(.orange)
@@ -615,13 +653,17 @@ struct CCMapView: View {
                     Text("Parameter").font(.caption).foregroundStyle(.secondary)
                     Text("CC").font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(model.config.params) { def in
+                let ordered = ParamDef.inPluginOrder(model.config.params)
+                ForEach(ordered.mappable) { row($0) }
+                if !ordered.other.isEmpty {
                     GridRow {
-                        Toggle("", isOn: Binding(get: { def.enabled }, set: { v in model.updateParam(def.id) { $0.enabled = v } }))
-                            .labelsHidden()
-                        Text(def.name)
-                        IntField(value: Binding(get: { def.cc }, set: { v in model.updateParam(def.id) { $0.cc = v } }), range: 0...127)
+                        Text("Not in Auto-Tune's MIDI Control Assignments — the plug-in ignores these CCs")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .gridCellColumns(3)
+                            .padding(.top, 6)
                     }
+                    ForEach(ordered.other) { row($0) }
                 }
             }
             Divider()
@@ -639,6 +681,15 @@ struct CCMapView: View {
             Text("Advanced: option lists, ranges and explicit per-option CC values (optionValues) can be edited in config.json while the app is closed.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func row(_ def: ParamDef) -> some View {
+        GridRow {
+            Toggle("", isOn: Binding(get: { def.enabled }, set: { v in model.updateParam(def.id) { $0.enabled = v } }))
+                .labelsHidden()
+            Text(def.name)
+            IntField(value: Binding(get: { def.cc }, set: { v in model.updateParam(def.id) { $0.cc = v } }), range: 0...127)
         }
     }
 }
@@ -684,6 +735,38 @@ struct BypassButton: View {
         case .active: return .green
         case .bypassed: return .red
         case .mixed: return .orange
+        }
+    }
+}
+
+/// Shows / hides Auto-Tune's plug-in window in UAD Console (⌘U). Used in both PRESET and SHOW mode.
+/// The label follows the real window state (polled), also when the window is closed in Console.
+struct AutoTuneWindowButton: View {
+    @Environment(AppModel.self) private var model
+    var alignment: HorizontalAlignment = .leading
+    var fullWidth = false
+
+    var body: some View {
+        let open = model.autoTuneWindowOpen
+        VStack(alignment: alignment, spacing: 4) {
+            Button { model.toggleAutoTuneWindow() } label: {
+                Label(open ? "Hide Auto-Tune Window" : "Show Auto-Tune Window",
+                      systemImage: open ? "eye.slash" : "macwindow")
+                    .frame(maxWidth: fullWidth ? .infinity : nil)
+            }
+            .controlSize(.large)
+            .disabled(model.bypassStatus == .unavailable)
+            .help("Shows or hides the Auto-Tune plug-in window in UAD Console (⌘U)")
+            if let problem = model.autoTuneWindowProblem {
+                HStack(spacing: 6) {
+                    Text(problem.text).font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !model.accessibilityTrusted {
+                        Button("Open Settings") { ConsoleWindowOpener.openAccessibilitySettings() }
+                            .controlSize(.small)
+                    }
+                }
+            }
         }
     }
 }

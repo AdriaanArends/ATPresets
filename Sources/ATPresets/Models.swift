@@ -70,20 +70,16 @@ extension ParamDef {
     /// Defaults modelled on Auto-Tune Realtime Advanced (UAD). CC numbers are placeholders
     /// in the MIDI "undefined" ranges — enter the same numbers in Auto-Tune's Preferences.
     static let autoTuneDefaults: [ParamDef] = [
-        ParamDef(id: "inputType", name: "Input Type", kind: .discrete, defaultValue: 1,
-                 options: ["Soprano", "Alto/Tenor", "Low Male", "Instrument"], cc: 20),
+        // Auto-Tune's own CC values per key (not an even spread over 0…127).
         ParamDef(id: "key", name: "Key", kind: .discrete, defaultValue: 0,
-                 options: ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"], cc: 21),
-        ParamDef(id: "scale", name: "Scale", kind: .discrete, defaultValue: 1,
-                 options: ["Chromatic", "Major", "Minor"], cc: 22),
+                 options: keyOptions, optionValues: keyValues, cc: 21),
+        // Auto-Tune's Scale CC values; only the three scales a setlist needs (Auto-Tune has 29).
+        ParamDef(id: "scale", name: "Scale", kind: .discrete, defaultValue: 0,
+                 options: scaleOptions, optionValues: scaleValues, cc: 22),
         ParamDef(id: "retuneSpeed", name: "Retune Speed", kind: .continuous, min: 0, max: 400, defaultValue: 20, unit: "ms", cc: 23),
         ParamDef(id: "humanize", name: "Humanize", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 24),
         ParamDef(id: "flexTune", name: "Flex-Tune", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 25),
         ParamDef(id: "naturalVibrato", name: "Natural Vibrato", kind: .continuous, min: -12, max: 12, defaultValue: 0, unit: "dB", decimals: 1, cc: 26),
-        ParamDef(id: "classicMode", name: "Classic Mode", kind: .toggle, max: 1, cc: 27),
-        ParamDef(id: "detune", name: "Detune", kind: .continuous, min: -100, max: 100, defaultValue: 0, unit: "cents", cc: 28),
-        ParamDef(id: "tracking", name: "Tracking", kind: .continuous, min: 0, max: 100, defaultValue: 50, cc: 29),
-        ParamDef(id: "ignoreVibrato", name: "Targeting Ignores Vibrato", kind: .toggle, max: 1, cc: 30),
         // Create Vibrato (Advanced View) — disabled by default
         ParamDef(id: "vibShape", name: "Vibrato Shape", kind: .discrete, defaultValue: 0,
                  options: ["No Vibrato", "Sine", "Square", "Sawtooth"], cc: 85, enabled: false),
@@ -95,6 +91,55 @@ extension ParamDef {
         ParamDef(id: "vibAmplitude", name: "Amplitude Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 102, enabled: false),
         ParamDef(id: "vibFormant", name: "Formant Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 103, enabled: false),
     ]
+
+    /// The order of Auto-Tune's own "MIDI Control Assignments" list (left column, then right).
+    /// Anything else (only possible by editing config.json) is listed after these.
+    static let pluginOrder = ["retuneSpeed", "key", "scale", "flexTune", "humanize", "naturalVibrato",
+                              "vibShape", "vibRate", "vibVariation", "vibOnsetDelay", "vibOnsetRate",
+                              "vibPitch", "vibAmplitude", "vibFormant"]
+
+    /// `params` in the plug-in's order, then the ones Auto-Tune can't map (in their own order).
+    static func inPluginOrder(_ params: [ParamDef]) -> (mappable: [ParamDef], other: [ParamDef]) {
+        let mappable = params.filter { pluginOrder.contains($0.id) }
+            .sorted { pluginOrder.firstIndex(of: $0.id)! < pluginOrder.firstIndex(of: $1.id)! }
+        return (mappable, params.filter { !pluginOrder.contains($0.id) })
+    }
+
+    static let keyOptions = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    static let keyValues = [0, 13, 25, 38, 50, 63, 76, 88, 101, 113, 126, 127]
+    static let scaleOptions = ["Major", "Minor", "Chromatic"]
+    static let scaleValues = [0, 5, 10]
+
+    /// Scale as ATPresets 1.1 and earlier defined it: menu index spread over 0…127 (wrong for Auto-Tune).
+    static let legacyScaleOptions = ["Chromatic", "Major", "Minor"]
+
+    /// Parameters older versions had that Auto-Tune can't control over MIDI (not in its
+    /// MIDI Control Assignments), so they were never useful. Removed from saved settings.
+    static let removedIDs: Set<String> = ["inputType", "classicMode", "detune", "tracking", "ignoreVibrato"]
+
+    /// Brings saved parameter definitions from older versions up to date: drops `removedIDs`, and
+    /// gives Key / Scale Auto-Tune's real CC values, keeping each one's CC, channel and on/off.
+    /// Key / Scale definitions edited by hand are left alone. Returns true when it changed something.
+    static func migrateParamDefs(_ params: inout [ParamDef]) -> Bool {
+        let before = params.count
+        params.removeAll { removedIDs.contains($0.id) }
+        var changed = params.count != before
+        if let i = params.firstIndex(where: { $0.id == "key" }),
+           params[i].options == keyOptions, params[i].optionValues == nil {
+            params[i].optionValues = keyValues
+            changed = true
+        }
+        if let i = params.firstIndex(where: { $0.id == "scale" }),
+           // 1.1: Chromatic/Major/Minor spread over 0…127. Interim build: Major/Minor = 0/1.
+           (params[i].options == legacyScaleOptions && params[i].optionValues == nil)
+            || (params[i].options == ["Major", "Minor"] && params[i].optionValues == [0, 1]),
+           var new = autoTuneDefaults.first(where: { $0.id == "scale" }) {
+            new.cc = params[i].cc; new.channel = params[i].channel; new.enabled = params[i].enabled
+            params[i] = new
+            changed = true
+        }
+        return changed
+    }
 }
 
 // MARK: - Mode
@@ -121,6 +166,16 @@ struct Preset: Codable, Identifiable, Hashable {
     /// Optional Program Change sent before the CCs on recall (e.g. to switch a Console scene).
     var programChange: Int? = nil
 
+    /// "A Minor", "C# Major", … from this preset's Key and Scale values ("—" if there's no Key parameter).
+    func keyName(_ params: [ParamDef]) -> String {
+        guard let key = params.first(where: { $0.id == "key" }) else { return "—" }
+        var s = key.display(values[key.id] ?? key.defaultValue)
+        if let scale = params.first(where: { $0.id == "scale" }) {
+            s += " " + scale.display(values[scale.id] ?? scale.defaultValue)
+        }
+        return s
+    }
+
     static func fromDefaults(_ name: String, params: [ParamDef]) -> Preset {
         Preset(name: name, values: Dictionary(uniqueKeysWithValues: params.map { ($0.id, $0.defaultValue) }))
     }
@@ -129,7 +184,7 @@ struct Preset: Codable, Identifiable, Hashable {
 // MARK: - Remote control
 
 enum RemoteAction: String, Codable, CaseIterable, Identifiable {
-    case previous, next, resend, first, toggleBypass
+    case previous, next, resend, first, toggleBypass, openAutoTune
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -138,6 +193,7 @@ enum RemoteAction: String, Codable, CaseIterable, Identifiable {
         case .resend: return "Resend current preset"
         case .first: return "Go to first preset"
         case .toggleBypass: return "Toggle Auto-Tune bypass"
+        case .openAutoTune: return "Show/hide Auto-Tune window"
         }
     }
 }
@@ -222,9 +278,28 @@ struct AppConfig: Codable {
     var remoteDisabledSources: [String]? = nil
 }
 
+/// File format of presets.json and setlist files. Missing (nil) = 1.1 or earlier.
+/// 2: Scale values are 0 = Major, 1 = Minor, 2 = Chromatic (was 0 = Chromatic, 1 = Major, 2 = Minor).
+enum PresetFormat {
+    static let current = 2
+
+    /// Brings presets from an older file up to date. `scale` is the app's current Scale parameter;
+    /// values are only converted when it is the standard Major/Minor/Chromatic one.
+    static func upgrade(_ presets: [Preset], from format: Int?, scale: ParamDef?) -> [Preset] {
+        guard (format ?? 1) < 2, scale?.options == ParamDef.scaleOptions else { return presets }
+        return presets.map { p in
+            var p = p
+            // 1.1 indexes: 0 Chromatic, 1 Major, 2 Minor → now 0 Major, 1 Minor, 2 Chromatic.
+            if let v = p.values["scale"] { p.values["scale"] = [2, 0, 1][Swift.min(Swift.max(Int(v.rounded()), 0), 2)] }
+            return p
+        }
+    }
+}
+
 struct PresetLibrary: Codable {
     var presets: [Preset]
     var selectedID: UUID?
+    var format: Int? = PresetFormat.current
 }
 
 /// A saved setlist file: Application Support/ATPresets/Setlists/<name>.json
@@ -233,6 +308,7 @@ struct SetlistFile: Codable {
     var presets: [Preset]
     var selectedID: UUID?
     var savedAt: Date?
+    var format: Int? = PresetFormat.current
 
     static let maxNameLength = 40
 
