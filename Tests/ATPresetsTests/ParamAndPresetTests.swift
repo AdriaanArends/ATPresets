@@ -305,5 +305,36 @@ struct AppInfoTests {
         let s = AppInfo.versionLabel(buildDate: d, version: "1.1")
         #expect(s.hasPrefix("1.1 (") && s.hasSuffix(")") && s.count > 10)
         #expect(AppInfo.versionLabel(buildDate: nil, version: "1.1") == "1.1")
+        #expect(AppInfo.withLabel("1.3", "BETA") == "1.3 BETA")
+        #expect(AppInfo.withLabel("1.3", nil) == "1.3" && AppInfo.withLabel("1.3", " ") == "1.3")
+    }
+}
+
+@Suite("Library merge and setlist names")
+struct LibraryMergeTests {
+    @Test("identical copies are stored once; a changed copy is kept as its own preset")
+    func merge() {
+        let a = Preset(name: "A"), b = Preset(name: "B")
+        var lib = [a]
+        var a2 = a; a2.notes = "changed"
+        let ids = LibraryMerge.merge([a, b, a2], into: &lib)
+        #expect(lib.count == 3 && lib[1] == b && lib[2].notes == "changed" && lib[2].id != a.id)
+        #expect(ids == [a.id, b.id, lib[2].id])
+    }
+
+    @Test("a preset listed twice in one old setlist is listed once")
+    func mergeDuplicates() {
+        let a = Preset(name: "A")
+        var lib: [Preset] = []
+        #expect(LibraryMerge.merge([a, a], into: &lib) == [a.id] && lib.count == 1)
+    }
+
+    @Test("unique names add a number, ignore capitals, and stay within the length limit")
+    func uniqueName() {
+        #expect(SetlistFile.uniqueName("LUNA", taken: []) == "LUNA")
+        #expect(SetlistFile.uniqueName("LUNA", taken: ["luna", "LUNA 2"]) == "LUNA 3")
+        let long = String(repeating: "x", count: SetlistFile.maxNameLength)
+        let n = SetlistFile.uniqueName(long, taken: [long])
+        #expect(n.count == SetlistFile.maxNameLength && n.hasSuffix(" 2"))
     }
 }

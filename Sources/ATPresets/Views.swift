@@ -14,7 +14,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .navigationTitle("ATPresets \(AppInfo.label) — \(model.setlistTitle)\(model.setlistDirty ? " •" : "")")
+        .navigationTitle("ATPresets \(AppInfo.label) — \(model.setlistTitle)")
         // Song-list import: drop a file anywhere on the window (or File › Import Songs from File…).
         .onDrop(of: [.fileURL], isTargeted: Binding(get: { model.importDropTargeted },
                                                     set: { model.importDropTargeted = $0 })) { providers in
@@ -46,6 +46,16 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.importReview }, set: { model.importReview = $0 })) { _ in
             SongImportView().environment(model)
         }
+        .sheet(item: Binding(get: { model.picker }, set: { model.picker = $0 })) { _ in
+            PresetPickerView().environment(model)
+        }
+        .alert("Presets could not be loaded", isPresented: Binding(get: { model.startupWarning != nil },
+                                                                   set: { if !$0 { model.startupWarning = nil } })) {
+            Button("Show Data Folder") { model.startupWarning = nil; model.revealDataFolder() }
+            Button("OK") { model.startupWarning = nil }
+        } message: {
+            Text(model.startupWarning ?? "")
+        }
         .alert("Import failed", isPresented: Binding(get: { model.importError != nil },
                                                      set: { if !$0 { model.importError = nil } })) {
             Button("OK") { model.importError = nil }
@@ -60,7 +70,7 @@ struct ContentView: View {
             // SHOW mode: setlist + the stage view, with a collapsible MIDI Monitor underneath.
             HSplitView {
                 PresetListView()
-                    .frame(minWidth: 180, idealWidth: 220, maxWidth: 340, maxHeight: .infinity)
+                    .frame(minWidth: 210, idealWidth: 270, maxWidth: 380, maxHeight: .infinity)
                 Group {
                     if model.showMonitor {
                         VSplitView {
@@ -86,7 +96,7 @@ struct ContentView: View {
     private var editSplit: some View {
         HSplitView {
             PresetListView()
-                .frame(minWidth: 180, idealWidth: 220, maxWidth: 340, maxHeight: .infinity)
+                .frame(minWidth: 210, idealWidth: 270, maxWidth: 380, maxHeight: .infinity)
             PresetEditorView()
                 .frame(minWidth: 420, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
             Group {
@@ -138,39 +148,186 @@ struct ModeBar: View {
     }
 }
 
-// MARK: - Preset list
+// MARK: - Preset list (sidebar)
 
+/// PRESET mode: "Setlist" (the songs of the current show, in order) and "All Presets" (every preset).
+/// SHOW mode: only the setlist.
 struct PresetListView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !model.isLive {
+                Picker("", selection: Binding(get: { model.sidebarTab }, set: { model.sidebarTab = $0 })) {
+                    Text("Setlist").tag(SidebarTab.setlist)
+                    Text("All Presets").tag(SidebarTab.library)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 2)
+                .help("Setlist: the songs of the current show, in order · All Presets: every preset you have")
+            }
+            if model.isLive || model.sidebarTab == .setlist {
+                SetlistPane()
+            } else {
+                LibraryPane()
+            }
+        }
+    }
+}
+
+private struct SetlistPane: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(spacing: 0) {
             SetlistBar()
             Divider()
-            // Clicking empty space in the list reports a nil selection; ignore it so a preset stays selected.
-            List(selection: Binding(get: { model.selectedID }, set: { if let id = $0 { model.select(id) } })) {
-                ForEach(Array(model.presets.enumerated()), id: \.element.id) { i, p in
-                    HStack {
-                        Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                        Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1)
-                        if !p.notes.isEmpty { Spacer(); Image(systemName: "note.text").foregroundStyle(.secondary) }
+            if model.currentSetlist == nil {
+                ContentUnavailableView {
+                    Label("No setlist", systemImage: "music.note.list")
+                } description: {
+                    Text("A setlist is the songs of one show, in order, picked from All Presets.")
+                } actions: {
+                    Button("New Setlist…") { SetlistUI.newSetlist(model) }
+                    if !model.savedSetlists.isEmpty {
+                        Menu("Open Setlist") {
+                            ForEach(model.savedSetlists, id: \.self) { name in Button(name) { SetlistUI.open(model, name) } }
+                        }
+                        .fixedSize()
                     }
-                    .tag(p.id)
                 }
-                .onMove { model.movePresets(from: $0, to: $1) }
+                .frame(maxHeight: .infinity)
+            } else if model.presets.isEmpty {
+                ContentUnavailableView {
+                    Label("No songs yet", systemImage: "music.note.list")
+                } description: {
+                    Text("Pick presets for this show from All Presets.")
+                } actions: {
+                    Button("Add Presets…") { model.openPicker() }
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                // Clicking empty space in the list reports a nil selection; ignore it so a song stays selected.
+                List(selection: Binding(get: { model.selectedID }, set: { if let id = $0 { model.select(id) } })) {
+                    ForEach(Array(model.presets.enumerated()), id: \.element.id) { i, p in
+                        HStack(spacing: 6) {
+                            Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                            Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1)
+                            Spacer(minLength: 4)
+                            if !p.notes.isEmpty { Image(systemName: "note.text").foregroundStyle(.secondary) }
+                            Text(p.shortKeyName(model.config.params)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .tag(p.id)
+                        .contextMenu {
+                            // On stage the current song can't be removed (the next one would be recalled live).
+                            Button("Remove from Setlist") { model.removeFromSetlist(p.id) }
+                                .disabled(model.isLive && p.id == model.selectedID)
+                            if !model.isLive {
+                                Button("Show in All Presets") { model.sidebarTab = .library; model.selectInLibrary(p.id) }
+                            }
+                        }
+                    }
+                    .onMove { model.movePresets(from: $0, to: $1) }
+                }
             }
             Divider()
             HStack(spacing: 4) {
-                Button { model.addPreset() } label: { Image(systemName: "plus") }.help("Add preset")
-                Button { model.duplicatePreset() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicate preset")
-                Button { model.deleteSelected() } label: { Image(systemName: "minus") }.help("Delete preset")
-                    .disabled(model.selectedID == nil)
+                Button { model.openPicker() } label: { Label("Add", systemImage: "plus") }
+                    .help("Add presets to this setlist (⇧⌘A)")
+                    .disabled(model.currentSetlist == nil)
+                if !model.isLive {   // on stage, removing the current song would recall the next one
+                    Button { model.removeFromSetlist(model.selectedID) } label: { Image(systemName: "minus") }
+                        .help("Remove the selected song from this setlist (the preset stays in All Presets)")
+                        .disabled(model.selectedID == nil)
+                }
                 Spacer()
-                Button { model.previous() } label: { Image(systemName: "chevron.up") }.help("Previous preset (⌘[)")
-                Button { model.next() } label: { Image(systemName: "chevron.down") }.help("Next preset (⌘])")
+                Button { model.previous() } label: { Image(systemName: "chevron.up") }.help("Previous song (⌘[)")
+                Button { model.next() } label: { Image(systemName: "chevron.down") }.help("Next song (⌘])")
             }
             .buttonStyle(.borderless)
             .padding(8)
+        }
+    }
+}
+
+private struct LibraryPane: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let shown = model.librarySorted(matching: model.librarySearch)
+        VStack(spacing: 0) {
+            TextField("Search presets", text: Binding(get: { model.librarySearch }, set: { model.librarySearch = $0 }))
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 8).padding(.vertical, 6)
+            Divider()
+            if shown.isEmpty {
+                ContentUnavailableView(model.library.isEmpty ? "No presets" : "No match",
+                                       systemImage: "magnifyingglass",
+                                       description: Text(model.library.isEmpty ? "Create one with +." : "No preset name or key matches “\(model.librarySearch)”."))
+                    .frame(maxHeight: .infinity)
+            } else {
+                List(selection: Binding(get: { model.libraryID }, set: { if let id = $0 { model.selectInLibrary(id) } })) {
+                    ForEach(shown) { p in
+                        let inSet = model.isInCurrentSetlist(p.id)
+                        HStack(spacing: 6) {
+                            Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1)
+                            Spacer(minLength: 4)
+                            if inSet {
+                                Image(systemName: "music.note.list").foregroundStyle(Color.accentColor)
+                                    .help("In “\(model.setlistTitle)”")
+                            }
+                            Text(p.shortKeyName(model.config.params)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .tag(p.id)
+                        .contextMenu {
+                            if let name = model.currentSetlist {
+                                if inSet {
+                                    Button("Remove from “\(name)”") { model.removeFromSetlist(p.id) }
+                                } else {
+                                    Button("Add to “\(name)”") { model.addToSetlist([p.id], after: model.selectedID) }
+                                }
+                            }
+                            Button("Duplicate") { model.selectInLibrary(p.id); model.duplicatePreset() }
+                            Divider()
+                            Button("Delete…") { SetlistUI.deletePreset(model, p.id) }
+                        }
+                    }
+                }
+            }
+            Divider()
+            HStack(spacing: 4) {
+                Button { model.addPreset() } label: { Image(systemName: "plus") }.help("New preset (⇧⌘N)")
+                Button { model.duplicatePreset() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicate preset (⌘D)")
+                    .disabled(model.libraryID == nil)
+                Button { SetlistUI.deletePreset(model, model.libraryID) } label: { Image(systemName: "minus") }
+                    .help("Delete preset (also from every setlist it's in)")
+                    .disabled(model.libraryID == nil)
+                Spacer()
+                Text("\(model.library.count)").font(.caption).foregroundStyle(.secondary).help("\(model.library.count) presets")
+                AddToSetlistButton()
+            }
+            .buttonStyle(.borderless)
+            .padding(8)
+        }
+    }
+}
+
+/// All Presets footer: puts the selected preset into the current setlist, after the current song.
+private struct AddToSetlistButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let id = model.libraryID, model.currentSetlist != nil {
+            if model.isInCurrentSetlist(id) {
+                Label("In Setlist", systemImage: "checkmark").foregroundStyle(.secondary).labelStyle(.titleAndIcon)
+                    .help("This preset is in “\(model.setlistTitle)”")
+            } else {
+                Button { model.addToSetlist([id], after: model.selectedID) } label: {
+                    Label("Add to Setlist", systemImage: "text.badge.plus")
+                }
+                .help("Add to “\(model.setlistTitle)”, after the current song")
+            }
         }
     }
 }
@@ -181,7 +338,7 @@ struct PresetEditorView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let p = model.selectedPreset {
+        if let p = model.editingPreset {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     GroupBox {
@@ -192,6 +349,7 @@ struct PresetEditorView: View {
                                 filter: { Preset.clampName($0.replacingOccurrences(of: "\n", with: " ")) },
                                 font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .title3).pointSize),
                                 resetKey: p.id)
+                            SetlistMembership(preset: p)
                             HStack {
                                 Toggle("Send Program Change on recall", isOn: Binding(
                                     get: { p.programChange != nil },
@@ -267,11 +425,44 @@ struct PresetEditorView: View {
                 .padding(12)
             }
         } else {
-            ContentUnavailableView(model.presets.isEmpty ? "Setlist is empty" : "No preset selected",
-                                   systemImage: "slider.horizontal.3",
-                                   description: Text("Add a preset with + in the list."))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if model.sidebarTab == .library {
+                    ContentUnavailableView("No preset selected", systemImage: "slider.horizontal.3",
+                                           description: Text("Select a preset in All Presets, or create one with +."))
+                } else if model.currentSetlist == nil {
+                    ContentUnavailableView("Start with a setlist", systemImage: "music.note.list",
+                                           description: Text("Create one with New Setlist… (⌘N) and type your song names, or import a song list (⇧⌘I). Presets are also made and edited in All Presets."))
+                } else {
+                    ContentUnavailableView(model.presets.isEmpty ? "No songs in this setlist" : "No song selected",
+                                           systemImage: "slider.horizontal.3",
+                                           description: Text("Add presets to the setlist with Add (⇧⌘A), or edit any preset in All Presets."))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// Under the preset name: which setlists use this preset (edits apply to all of them).
+private struct SetlistMembership: View {
+    @Environment(AppModel.self) private var model
+    let preset: Preset
+
+    var body: some View {
+        let used = model.setlists(containing: preset.id)
+        HStack(spacing: 6) {
+            Image(systemName: "music.note.list").foregroundStyle(.secondary)
+            Text(used.isEmpty ? "Not in any setlist" : "In \(used.map { "“\($0)”" }.joined(separator: ", "))")
+                .foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.tail)
+                .help(used.count > 1 ? "Changes to this preset apply in every setlist it's in" : "")
+            Spacer()
+            if let name = model.currentSetlist, !model.isInCurrentSetlist(preset.id) {
+                Button("Add to “\(name)”") { model.addToSetlist([preset.id], after: model.selectedID) }
+                    .controlSize(.small)
+            }
+        }
+        .font(.callout)
     }
 }
 

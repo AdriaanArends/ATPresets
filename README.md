@@ -24,10 +24,13 @@ Building needs only the Xcode Command Line Tools. Copy `build/ATPresets.app` to 
 
 ## Using it
 
-- **Presets list**:
-  - `+` adds a preset, the duplicate button copies one, `−` deletes one, and you can drag to reorder.
-  - Up/down chevrons, or ⌘[ / ⌘], go to the previous/next preset.
-  - Selecting a preset sends all its enabled CCs. ⌘R resends the current one.
+- **All Presets and setlists**: the sidebar has two tabs in PRESET mode.
+  - *All Presets* (⇧⌘L) is every preset, alphabetical and searchable (by name or key, e.g. `Am`). `+` creates, the duplicate button copies, and `−` deletes. Deleting also removes the preset from every setlist, after asking. *Add to Setlist* puts the selection after the current song.
+  - *Setlist* (⌘L) is the songs of the current show, in order; drag to reorder. `−` removes a song from the setlist only.
+  - **Add** (⇧⌘A) opens a search sheet: type, Return, type, Return. ↑/↓ choose a row. A name that doesn't exist becomes a new preset. Songs go after the current song, in the order picked. It also works in SHOW mode and never changes or sends the current song.
+  - A preset is stored once, so editing it changes it in every setlist (the editor shows which setlists use it).
+  - The setlist menu above the list switches setlists and has New (⌘N), Rename, Duplicate and Delete. Setlists save automatically.
+  - Up/down chevrons, or ⌘[ / ⌘], go to the previous/next song. In SHOW mode, selecting a song sends all its enabled CCs. ⌘R resends the current one.
 - **Editor**: changing a control sends that CC straight away and saves it into the preset. Each preset has a Notes field and an optional Program Change that is sent before the CCs.
 - **Remote**: plugged-in controllers appear automatically, including ones plugged in while the app is running. Click *Learn* next to an action and press a button on the controller:
   - a CC with value > 0, a Note On, or a Program Change all count as a press;
@@ -47,9 +50,11 @@ PDF and photos/screenshots/scans (via macOS text recognition). Each line becomes
 song, with Key and Scale set from the key next to it — `Halo - Am`, `Royals (D)`, `1. Song   F# minor`,
 `Am | Song`, `Song, key: Bb`, tables, or a column of names followed by a column of keys.
 
-A review sheet opens first: untick headings, fix names or keys, choose *Current setlist* or *New setlist*,
-and optionally copy the other Auto-Tune settings from the selected preset. Songs already in the setlist
-start unticked. Importing never sends MIDI, also not in SHOW mode.
+A review sheet opens first: untick headings, fix names or keys, and choose where the songs go: the current
+setlist, a *new setlist* named after the file, or *All Presets only*. You can also copy the other Auto-Tune
+settings from the selected preset. A song you already have a preset for (same name and key) uses that preset
+instead of creating a duplicate. Songs already in the current setlist start unticked. Importing never sends
+MIDI and never changes the current song.
 
 ## Tests
 
@@ -73,8 +78,14 @@ A documented, MIDI-only alternative also exists: Console's **Plug-In Scenes**, r
 ## Data
 
 Everything is stored in `~/Library/Application Support/ATPresets/` and saved automatically:
-- `presets.json` holds the presets.
-- `config.json` holds the CC map, the output, and the remote mappings.
+- `presets.json` holds All Presets (format 3).
+- `Setlists/<name>.json` holds one setlist: the ids of its presets in order, plus its current song.
+- `config.json` holds the CC map, the output, the remote mappings and the current setlist.
+
+Upgrading from 1.2 or earlier, where each setlist file held its own copies of the presets, happens on the first launch:
+- Every preset moves into All Presets. A preset that appears unchanged in several places is stored once. If the copies differ, each version is kept, so no setlist changes what it recalls.
+- The old working list stays the current setlist. It becomes "My Setlist" if it was untitled, or "<name> (unsaved changes)" if it differed from its saved file.
+- The old files are copied to `Backups/Before All Presets upgrade <date>/` first.
 
 The **Show data folder** button opens it. Option lists, ranges, and `optionValues` (an explicit CC value for each menu option) can be edited in `config.json` while the app is closed.
 

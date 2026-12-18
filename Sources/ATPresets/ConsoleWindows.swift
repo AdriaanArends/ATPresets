@@ -136,12 +136,17 @@ enum ConsoleWindowOpener {
         let ambiguous = StripProblem(message: "Several “\(t.stripName)” strips could match — scroll Console so the right one is clearly in view")
         // Strip name buttons sit in the bottom-most row carrying this name (the same text can also
         // appear higher up, e.g. "AUX 1" send buttons).
+        // Only buttons of exactly the name buttons' size count: the MONITOR section's level readout
+        // ("-26.0 dB") sits in the same row and is just as wide, but much lower.
         let named = buttons.filter { $0.title == t.stripName }
         guard let rowY = named.map(\.rect.minY).max(),
-              let width = named.first(where: { abs($0.rect.minY - rowY) < 4 })?.rect.width else {
+              let size = named.first(where: { abs($0.rect.minY - rowY) < 4 })?.rect.size else {
             return .failure(notVisible)
         }
-        let row = buttons.filter { !$0.title.isEmpty && abs($0.rect.minY - rowY) < 4 && abs($0.rect.width - width) < 2 }
+        let row = buttons.filter {
+            !$0.title.isEmpty && abs($0.rect.minY - rowY) < 4
+                && abs($0.rect.width - size.width) < 2 && abs($0.rect.height - size.height) < 2
+        }
 
         guard let index = t.index else {
             // Aux strip: only safe when exactly one strip with this name is visible.
@@ -225,6 +230,21 @@ enum ConsoleWindowOpener {
         }
     }
 
+    /// The OPEN button of Console's Mixer Navigation panel, which opens the Inserts row: it sits under
+    /// the panel's INPUTS / INSERTS / SENDS / FADER buttons, in the same column. (Console 1.3 has no
+    /// menu command for it.) nil when the panel is hidden.
+    static func insertsOpenButton(_ buttons: [(title: String, rect: CGRect)]) -> Int? {
+        guard let nav = buttons.first(where: { $0.title == "INSERTS" })?.rect else { return nil }
+        let candidates = buttons.indices.filter {
+            let r = buttons[$0].rect
+            return buttons[$0].title == "OPEN" && r.minY > nav.maxY && r.minY - nav.maxY < 150
+                && r.minX >= nav.minX - 10 && r.maxX <= nav.maxX + 10
+        }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+
+    static let insertsClosedMessage = "Insert slots not visible — open Console's Inserts row (Mixer Navigation › OPEN)"
+
     private static func pressSlot(_ t: Target, _ appEl: AXUIElement, expectOpen: Bool) -> Outcome {
         let wins = windows(appEl)
         guard let main = wins.first(where: { title($0).hasPrefix("UAD Console") }) ?? wins.max(by: { area($0) < area($1) }) else {
@@ -232,17 +252,30 @@ enum ConsoleWindowOpener {
         }
         var elements: [AXUIElement] = []
         var buttons: [(title: String, rect: CGRect)] = []
-        collectButtons(main, elements: &elements, buttons: &buttons)
-
-        let strip: CGRect
-        switch findStrip(buttons, for: t) {
-        case .success(let r): strip = r
-        case .failure(let why): return .failed(why.message)
+        var slots: [CGRect] = []
+        func scan() -> StripProblem? {
+            elements = []; buttons = []
+            collectButtons(main, elements: &elements, buttons: &buttons)
+            switch findStrip(buttons, for: t) {
+            case .success(let strip): slots = insertSlots(buttons, above: strip); return nil
+            case .failure(let why): slots = []; return why
+            }
         }
-        let slots = insertSlots(buttons, above: strip)
+        if let why = scan() { return .failed(why.message) }
+        // Inserts row closed (no slots at all): open it (as the user would), then look again. Also
+        // when hiding: the slot is the only way to close a plug-in window. If some slots are showing,
+        // the row is already open — pressing OPEN again could close it.
+        if slots.isEmpty, let open = insertsOpenButton(buttons) {
+            AXUIElementPerformAction(elements[open], kAXPressAction as CFString)
+            for _ in 0..<10 {
+                Thread.sleep(forTimeInterval: 0.1)
+                if let why = scan() { return .failed(why.message) }
+                if t.slot < slots.count { break }
+            }
+        }
         guard t.slot < slots.count,
               let i = buttons.firstIndex(where: { $0.title.isEmpty && $0.rect == slots[t.slot] }) else {
-            return .failed("Insert slots not visible — open the Inserts row in Console (View › Inserts › Open)")
+            return .failed(insertsClosedMessage)
         }
 
         let err = AXUIElementPerformAction(elements[i], kAXPressAction as CFString)

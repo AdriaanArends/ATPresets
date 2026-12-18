@@ -50,9 +50,10 @@ struct ShowView: View {
             .padding(28)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
-            ContentUnavailableView(model.presets.isEmpty ? "Setlist is empty" : "No song selected",
+            ContentUnavailableView(model.currentSetlist == nil ? "No setlist" : model.presets.isEmpty ? "Setlist is empty" : "No song selected",
                                    systemImage: "music.mic",
-                                   description: Text("Switch to PRESET mode (⌘1) to add songs."))
+                                   description: Text(model.currentSetlist == nil ? "Create or open a setlist in PRESET mode (⌘1)."
+                                                     : "Add songs with Add (⇧⌘A) — nothing is sent until you select one."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

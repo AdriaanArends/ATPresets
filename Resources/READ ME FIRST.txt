@@ -1,5 +1,28 @@
-ATPresets 1.2 — tester quick start
-==================================
+ATPresets 1.3 — quick start
+===========================
+
+New in 1.3
+- All Presets and Setlists are separate. All Presets holds every preset you have; a setlist is
+  the songs of one show, in order, picked from All Presets. SHOW mode plays the current setlist.
+- Add songs to a setlist with Add (⇧⌘A), also in SHOW mode: type part of a name or a key ("Am"),
+  press Return, type the next one. A name that doesn't exist yet becomes a new preset.
+- A preset is stored once: change it and every setlist that has it plays the change.
+- Setlists save themselves — no more Save / unsaved changes.
+- A new install starts empty: no example presets. Start with File › New Setlist… (⌘N) and type
+  your song names in the search (Return creates each one), or import a song list (⇧⌘I).
+- Your existing presets and setlists are moved over automatically the first time 1.3 opens, and
+  a copy of the old files is kept in ~/Library/Application Support/ATPresets/Backups/.
+  To go back to 1.2.1: quit ATPresets, copy presets.json, config.json and the Setlists folder from
+  that backup into ~/Library/Application Support/ATPresets/ (replacing the ones there), open 1.2.1.
+- In SHOW mode, New Preset and Duplicate are off, and the current song can't be removed, so
+  nothing is sent to Auto-Tune by accident.
+- If the presets file can't be read, the app keeps a copy of everything, leaves your setlists
+  alone and tells you how to get your presets back.
+
+New in 1.2.1
+- Show / hide Auto-Tune window works with an Apollo x4 (and other interfaces with a talkback
+  input): it no longer says the channel "is not visible in Console's mixer".
+- If Console's Inserts row is closed, the app opens it for you instead of showing an error.
 
 New in 1.2
 - Show / hide Auto-Tune window now also works when Auto-Tune is on an ANALOG channel
@@ -10,7 +33,7 @@ New in 1.2
 - CC Map lists the parameters in the same order as Auto-Tune's MIDI Control Assignments.
   Parameters Auto-Tune can't control over MIDI (Input Type, Classic Mode, Detune, Tracking,
   Targeting Ignores Vibrato) were removed.
-- The window title shows the version and when it was built, e.g. "ATPresets 1.2 (16 Nov 2026 at 21:00)".
+- The window title shows the version and when it was built, e.g. "ATPresets 1.3 (18 Dec 2026 at 10:00)".
 
 Requirements
 - macOS 14 (Sonoma) or newer, Apple Silicon or Intel
@@ -41,17 +64,30 @@ Requirements
    The "Show Auto-Tune Window" button (or ⌘U) opens and closes Auto-Tune's plug-in window in UAD Console.
    - The first time, macOS asks to allow ATPresets under System Settings › Privacy & Security ›
      Accessibility. Allow it and click the button again. (It clicks the Auto-Tune insert in Console for you.)
-   - The channel with Auto-Tune must be visible in Console's mixer, with the Inserts row open.
+   - The channel with Auto-Tune must be visible in Console's mixer. If the Inserts row is closed, the app opens it for you.
    - The plug-in window floats in front; ATPresets stays in front of Console's mixer.
    - After installing a newer ATPresets, macOS may need the permission again: remove ATPresets
      from the Accessibility list, add it again.
 
-6. Import a song list
-   File › Import Songs from File… (⇧⌘I), or drag a file onto the window: a text, Word, PDF file or a
-   photo/screenshot of a setlist with song names and keys (e.g. "Halo - Am"). Check the list, then
-   import: each song becomes a preset with its Key and Scale set. Nothing is sent while importing.
+6. Presets and setlists
+   - The list on the left has two tabs (PRESET mode): "Setlist" (⌘L) and "All Presets" (⇧⌘L).
+   - All Presets: every preset, alphabetical, with a search field. + creates a preset, − deletes it
+     (also from every setlist it's in — the app asks first). "Add to Setlist" puts the selected one
+     in the current setlist, after the current song. Presets in the current setlist have a ♫ mark.
+   - Setlist: the songs of the current show in order — drag to reorder. Add (⇧⌘A) opens the search:
+     type, Return, type, Return… ↑ ↓ choose a row, Esc closes. − removes a song from the setlist only.
+   - The setlist menu (the name above the list) switches setlists and has New, Rename, Duplicate
+     and Delete. File › New Setlist… (⌘N) asks for a name and goes straight to adding songs.
+   - Adding songs in SHOW mode never changes or sends the current song.
 
-7. Controllers
+7. Import a song list
+   File › Import Songs from File… (⇧⌘I), or drag a file onto the window: a text, Word, PDF file or a
+   photo/screenshot of a setlist with song names and keys (e.g. "Halo - Am"). Check the list, choose
+   where it goes (the current setlist, a new setlist named after the file, or All Presets only),
+   then import. Songs you already have a preset for (same name and key) use that preset; the others
+   become new presets with their Key and Scale set. Nothing is sent while importing.
+
+8. Controllers
    Plug in a MIDI controller (or use another IAC bus, e.g. from a Stream Deck),
    then Connections › Remote mapping › Learn. Set Momentary/Toggle to match the button.
    Actions include next/previous preset, Auto-Tune bypass, and show/hide the Auto-Tune window.
@@ -63,4 +99,5 @@ Modes
 When reporting a problem
 - Open the MIDI Monitor (⇧⌘M), reproduce the problem, and send a screenshot of it.
 - Your presets and settings are stored in ~/Library/Application Support/ATPresets/
-  (Setlists are in the "Setlists" folder there — one file per setlist, easy to share).
+  presets.json holds All Presets; the "Setlists" folder has one small file per setlist (the order of
+  its songs). Copy the whole folder to move everything to another Mac.

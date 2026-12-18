@@ -22,6 +22,15 @@ struct ImportedSong: Identifiable, Equatable {
     var line: String
 }
 
+enum ImportTarget: Hashable {
+    /// Added at the end of the current setlist.
+    case currentSetlist
+    /// A new setlist named after the file, which becomes the current one.
+    case newSetlist
+    /// Only into All Presets.
+    case libraryOnly
+}
+
 /// A file being imported: what was found, and how it should be added.
 struct SongImport: Identifiable {
     var id = UUID()
@@ -29,8 +38,8 @@ struct SongImport: Identifiable {
     var songs: [ImportedSong]
     /// true = text was read with text recognition (photo / scan) — worth double-checking names.
     var usedOCR: Bool
-    /// true = start a new setlist; false = add to the current one.
-    var replace = false
+    /// Where the songs go.
+    var target: ImportTarget = .currentSetlist
     /// Preset whose other settings (retune speed, humanize, …) the new presets copy; nil = defaults.
     var templateID: UUID?
 

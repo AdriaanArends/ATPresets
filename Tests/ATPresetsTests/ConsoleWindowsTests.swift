@@ -111,6 +111,57 @@ struct FindStripTests {
                 .success(CGRect(x: 300 + 4 * 96, y: 1960, width: 96, height: 28)))
     }
 
+    @Test("Apollo x4 alone (2026-12-08): the MONITOR level readout in the name row is not a strip")
+    func monitorReadoutIgnored() {
+        // Only the online x4 shown. The MONITOR section's "-26.0 dB" readout is in the same row and
+        // just as wide (96 pt) — it used to count as a 7th strip and was compared with TALKBACK (which
+        // has no strip; the layout here keeps it, so this test guards the readout check on its own).
+        let layout = StripLayout(devices: [
+            ["ANALOG 1", "ANALOG 2", "ANALOG 3", "ANALOG 4", "S/PDIF", "VIRTUAL 1/2", "TALKBACK"],
+            ["ANALOG 1", "ANALOG 2", "S/PDIF", "VIRTUAL 1", "VIRTUAL 2"],
+            ["ANALOG 1", "ANALOG 2", "S/PDIF", "VIRTUAL 1", "VIRTUAL 2"],
+            ["ANALOG 1", "ANALOG 2", "VIRTUAL 1", "VIRTUAL 2"],
+        ], auxNames: ["AUX 1", "AUX 2"])
+        let screen = mixer(["ANALOG 1", "ANALOG 2", "ANALOG 3", "ANALOG 4", "S/PDIF", "VIRTUAL 1/2"], firstX: 488)
+            + [("MONITOR", CGRect(x: 2464, y: 1891, width: 96, height: 16)),
+               ("-26.0 dB", CGRect(x: 2464, y: 1963, width: 96, height: 16))]
+        #expect(Opener.findStrip(screen, for: target("ANALOG 1", device: 0, index: 0, layout: layout)) ==
+                .success(CGRect(x: 488, y: 1960, width: 96, height: 28)))
+        #expect(Opener.findStrip(screen, for: target("ANALOG 3", device: 0, index: 2, layout: layout)) ==
+                .success(CGRect(x: 488 + 2 * 96, y: 1960, width: 96, height: 28)))
+    }
+
+    /// Console's left side as Accessibility reported it (2026-12-08): the plug-in browser (with its own
+    /// CLOSE) and the Mixer Navigation panel.
+    private let navPanel: [Button] = [
+        ("ANALOG 1: INSERT 2", CGRect(x: 5, y: 60, width: 335, height: 36)),
+        ("CLOSE", CGRect(x: 315, y: 68, width: 20, height: 20)),
+        ("INPUTS", CGRect(x: 353, y: 114, width: 80, height: 25)),
+        ("INSERTS", CGRect(x: 353, y: 139, width: 80, height: 25)),
+        ("SENDS", CGRect(x: 353, y: 164, width: 80, height: 25)),
+        ("FADER", CGRect(x: 353, y: 193, width: 80, height: 25)),
+        ("OPEN", CGRect(x: 359, y: 230, width: 30, height: 28)),
+        ("CLOSE", CGRect(x: 397, y: 230, width: 30, height: 28)),
+        ("LARGE", CGRect(x: 359, y: 266, width: 30, height: 28)),
+    ]
+
+    @Test("Inserts row closed: the Mixer Navigation panel's OPEN button is found")
+    func insertsOpenButtonFound() {
+        let all = mixer(["ANALOG 1"], firstX: 488) + navPanel
+        let i = Opener.insertsOpenButton(all)
+        #expect(i.map { all[$0].title } == "OPEN")
+        #expect(i.map { all[$0].rect } == CGRect(x: 359, y: 230, width: 30, height: 28))
+    }
+
+    @Test("no Mixer Navigation panel, or an OPEN elsewhere → nothing is pressed")
+    func insertsOpenButtonMissing() {
+        #expect(Opener.insertsOpenButton(mixer(["ANALOG 1"])) == nil)
+        let noNav = navPanel.filter { $0.title != "INSERTS" }
+        #expect(Opener.insertsOpenButton(noNav) == nil)
+        let farOpen = navPanel.filter { $0.title != "OPEN" } + [("OPEN", CGRect(x: 900, y: 230, width: 30, height: 28))]
+        #expect(Opener.insertsOpenButton(farOpen) == nil)
+    }
+
     @Test("too little of a device on screen to be sure → refuse instead of guessing")
     func tooLittleVisible() {
         let edge = mixer(["ANALOG 1", "ANALOG 2", "S/PDIF", "VIRTUAL 1/2", "ANALOG 1"], firstX: 300)

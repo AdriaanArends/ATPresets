@@ -28,21 +28,24 @@ struct ATPresetsApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Blank Setlist") { SetlistUI.newSetlist(model) }.keyboardShortcut("n", modifiers: .command)
+                Button("New Setlist…") { SetlistUI.newSetlist(model) }.keyboardShortcut("n", modifiers: .command)
                 Menu("Open Setlist") {
                     ForEach(model.savedSetlists, id: \.self) { name in
-                        Button(name) { SetlistUI.open(model, name) }
+                        Button((name == model.currentSetlist ? "✓ " : "") + name) { SetlistUI.open(model, name) }
                     }
                 }
+                Button("Add Presets to Setlist…") { model.openPicker() }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                    .disabled(model.currentSetlist == nil)
                 Divider()
                 Button("Import Songs from File…") { SetlistUI.importFromFile(model) }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Save Setlist") { SetlistUI.save(model) }.keyboardShortcut("s", modifiers: .command)
-                Button("Save Setlist As…") { SetlistUI.saveAs(model) }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Rename Setlist…") { SetlistUI.rename(model) }.disabled(model.currentSetlist == nil)
+                Button("Duplicate Setlist…") { SetlistUI.duplicate(model) }.disabled(model.currentSetlist == nil)
+                Button("Remove All Songs…") { SetlistUI.clear(model) }.disabled(model.presets.isEmpty)
                 Divider()
-                Button("Clear Setlist…") { SetlistUI.clear(model) }
                 Button("Show Setlists Folder") { model.revealSetlistsFolder() }
             }
             CommandGroup(after: .toolbar) {
@@ -61,8 +64,16 @@ struct ATPresetsApp: App {
                 Button("Toggle Auto-Tune Bypass") { model.toggleBypass() }.keyboardShortcut("b", modifiers: .command)
                 Button(model.autoTuneWindowOpen ? "Hide Auto-Tune Window" : "Show Auto-Tune Window") { model.toggleAutoTuneWindow() }.keyboardShortcut("u", modifiers: .command)
                 Divider()
+                // Not in SHOW mode: a new preset would go into the show and be recalled live.
                 Button("New Preset") { model.addPreset() }.keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(model.isLive)
                 Button("Duplicate Preset") { model.duplicatePreset() }.keyboardShortcut("d", modifiers: .command)
+                    .disabled(model.isLive)
+                Divider()
+                Button("Setlist") { model.sidebarTab = .setlist }.keyboardShortcut("l", modifiers: .command)
+                    .disabled(model.isLive)
+                Button("All Presets") { model.sidebarTab = .library }.keyboardShortcut("l", modifiers: [.command, .shift])
+                    .disabled(model.isLive)
             }
         }
     }

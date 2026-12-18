@@ -3,7 +3,14 @@ import Foundation
 /// Version and build time, shown in the window title so it's clear which build is open.
 enum AppInfo {
     /// CFBundleShortVersionString, or "dev" for a bare binary (swift run / tests) without an Info.plist.
-    static let version: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+    /// Plus ATReleaseLabel when set (e.g. "1.3 BETA"); remove that key for a final release.
+    static let version: String = withLabel(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
+                                           Bundle.main.infoDictionary?["ATReleaseLabel"] as? String)
+
+    static func withLabel(_ version: String, _ label: String?) -> String {
+        guard let l = label?.trimmingCharacters(in: .whitespaces), !l.isEmpty else { return version }
+        return "\(version) \(l)"
+    }
 
     /// When this build was made: stamped into Info.plist (ATBuildDate) by build.sh / package.sh,
     /// otherwise the time the executable was written.

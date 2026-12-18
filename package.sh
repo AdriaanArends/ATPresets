@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
+LABEL=$(/usr/libexec/PlistBuddy -c "Print ATReleaseLabel" Resources/Info.plist 2>/dev/null || true)   # e.g. BETA
 swift build -c release --arch arm64 --arch x86_64
 STAGE=$(mktemp -d)
 APP="$STAGE/ATPresets.app"
@@ -14,8 +15,8 @@ codesign --force --deep --sign - "$APP"
 ln -s /Applications "$STAGE/Applications"
 cp "Resources/READ ME FIRST.txt" "$STAGE/"
 mkdir -p dist
-DMG="dist/ATPresets-$VERSION.dmg"
+DMG="dist/ATPresets-$VERSION${LABEL:+-$LABEL}.dmg"
 rm -f "$DMG"
-hdiutil create -volname "ATPresets $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "ATPresets $VERSION${LABEL:+ $LABEL}" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGE"
 echo "Created $PWD/$DMG ($(du -h "$DMG" | cut -f1)) — archs: $(lipo -archs .build/release/ATPresets)"

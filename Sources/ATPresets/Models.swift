@@ -166,6 +166,12 @@ struct Preset: Codable, Identifiable, Hashable {
     /// Optional Program Change sent before the CCs on recall (e.g. to switch a Console scene).
     var programChange: Int? = nil
 
+    /// "Am", "C#", … (empty if there's no Key parameter) — the short form shown in lists and searched.
+    func shortKeyName(_ params: [ParamDef]) -> String {
+        let k = keyName(params)
+        return k == "—" ? "" : k.replacingOccurrences(of: " Minor", with: "m").replacingOccurrences(of: " Major", with: "")
+    }
+
     /// "A Minor", "C# Major", … from this preset's Key and Scale values ("—" if there's no Key parameter).
     func keyName(_ params: [ParamDef]) -> String {
         guard let key = params.first(where: { $0.id == "key" }) else { return "—" }
@@ -270,7 +276,7 @@ struct AppConfig: Codable {
     var showModeMonitorShown: Bool? = nil
     /// nil (older config files) = preset mode.
     var mode: AppMode? = nil
-    /// Name of the saved setlist the working preset list belongs to (nil = untitled).
+    /// Name of the setlist SHOW mode plays (nil = none chosen yet).
     var currentSetlist: String? = nil
     /// Per RemoteAction.rawValue; missing = momentary. Kept separately so it survives re-learning.
     var remoteBehaviors: [String: TriggerBehavior]? = nil
@@ -280,8 +286,10 @@ struct AppConfig: Codable {
 
 /// File format of presets.json and setlist files. Missing (nil) = 1.1 or earlier.
 /// 2: Scale values are 0 = Major, 1 = Minor, 2 = Chromatic (was 0 = Chromatic, 1 = Major, 2 = Minor).
+/// 3: presets.json is the library of all presets; a setlist file only lists preset ids (it held
+///    its own copies of the presets before).
 enum PresetFormat {
-    static let current = 2
+    static let current = 3
 
     /// Brings presets from an older file up to date. `scale` is the app's current Scale parameter;
     /// values are only converted when it is the standard Major/Minor/Chromatic one.
@@ -296,21 +304,41 @@ enum PresetFormat {
     }
 }
 
+/// presets.json: every preset (All Presets). Before format 3 it was the working setlist.
 struct PresetLibrary: Codable {
     var presets: [Preset]
-    var selectedID: UUID?
+    /// Before format 3: the selected preset of the working setlist. Unused since.
+    var selectedID: UUID? = nil
     var format: Int? = PresetFormat.current
 }
 
-/// A saved setlist file: Application Support/ATPresets/Setlists/<name>.json
+/// A setlist: Application Support/ATPresets/Setlists/<name>.json — the order of the songs, as ids of
+/// presets in the library. Older files (format < 3) held full copies of their presets instead.
 struct SetlistFile: Codable {
     var name: String
-    var presets: [Preset]
+    var presetIDs: [UUID]? = nil
+    /// Format < 3 only.
+    var presets: [Preset]? = nil
+    /// The current song, remembered per setlist.
     var selectedID: UUID?
     var savedAt: Date?
     var format: Int? = PresetFormat.current
 
     static let maxNameLength = 40
+
+    /// `base`, or "base 2", "base 3", … — the first that isn't taken (compared ignoring case,
+    /// as file names on macOS are). The number never pushes the name past the length limit.
+    static func uniqueName(_ base: String, taken: [String]) -> String {
+        let lower = Set(taken.map { $0.lowercased() })
+        if !lower.contains(base.lowercased()) { return base }
+        var n = 2
+        while true {
+            let suffix = " \(n)"
+            let name = String(base.prefix(maxNameLength - suffix.count)).trimmingCharacters(in: .whitespaces) + suffix
+            if !lower.contains(name.lowercased()) { return name }
+            n += 1
+        }
+    }
 
     /// Trims, removes characters that are unsafe in file names, caps length. nil if nothing is left.
     static func sanitizeName(_ raw: String) -> String? {
@@ -320,6 +348,29 @@ struct SetlistFile: Codable {
         while s.hasPrefix(".") { s.removeFirst() }
         s = String(s.prefix(maxNameLength)).trimmingCharacters(in: .whitespaces)
         return s.isEmpty ? nil : s
+    }
+}
+
+/// Upgrading to format 3: the presets of the old working list and of every old setlist file go
+/// into one library. A preset that appears in several places unchanged is stored once; if the
+/// copies differ (edited in one setlist but not another) each version is kept, so every setlist
+/// still recalls exactly what it did before.
+enum LibraryMerge {
+    /// Adds `incoming` to `library` and returns the ids the setlist should now list, in order.
+    static func merge(_ incoming: [Preset], into library: inout [Preset]) -> [UUID] {
+        var ids: [UUID] = []
+        for p in incoming {
+            if let same = library.first(where: { $0 == p }) {
+                ids.append(same.id)                       // identical copy already in the library
+            } else if library.contains(where: { $0.id == p.id }) {
+                var copy = p; copy.id = UUID()            // same preset, different settings: keep both
+                library.append(copy); ids.append(copy.id)
+            } else {
+                library.append(p); ids.append(p.id)
+            }
+            if ids.dropLast().contains(ids.last!) { ids.removeLast() }   // a setlist lists a preset once
+        }
+        return ids
     }
 }
 

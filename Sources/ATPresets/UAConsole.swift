@@ -165,7 +165,7 @@ final class UAConsoleClient {
         d.keys.sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
     }
 
-    /// Console shows one strip per active, non-hidden input, device after device; the right half
+    /// Console shows one strip per active, non-hidden input (except TALKBACK), device after device; the right half
     /// of a stereo pair is inactive and merged into the left strip ("S/PDIF L"+"S/PDIF R" → "S/PDIF",
     /// "VIRTUAL 1"+"VIRTUAL 2" → "VIRTUAL 1/2").
     static func stereoStripName(_ left: String, _ right: String?) -> String {
@@ -192,6 +192,9 @@ final class UAConsoleClient {
                 let hidden = (prop(chan, "ChannelHidden") as? NSNumber)?.boolValue ?? false
                 guard active && !hidden else { continue }
                 var name = prop(chan, "Name") as? String ?? "inputs \(ch)"
+                // An Apollo x4/x6/x8's talkback mic is an active input, but Console shows it in the
+                // monitor section, never as a mixer strip.
+                if name == "TALKBACK" { continue }
                 if (prop(chan, "Stereo") as? NSNumber)?.boolValue == true {
                     let partner = i + 1 < keys.count ? prop(chans[keys[i + 1]], "Name") as? String : nil
                     name = stereoStripName(name, partner)

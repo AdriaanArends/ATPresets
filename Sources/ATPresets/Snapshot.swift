@@ -24,9 +24,18 @@ extension AppModel {
         let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
         switch parts[0] {
         case "clear": clearSetlist()
-        case "new": newSetlist()
+        case "new": if parts.count > 1 { createSetlist(parts[1]) }
         case "open": if parts.count > 1 { openSetlist(parts[1]) }
-        case "save": if parts.count > 1 { saveSetlist(as: parts[1]) }
+        case "setlisttab": sidebarTab = .setlist
+        case "library": sidebarTab = .library
+        case "librarysearch": librarySearch = parts.count > 1 ? parts[1] : ""
+        case "selectlib":   // selectlib:<preset name>
+            if parts.count > 1, let p = library.first(where: { $0.name == parts[1] }) { selectInLibrary(p.id) }
+        case "picker": openPicker()
+        case "pickersearch": picker?.search = parts.count > 1 ? parts[1] : ""
+        case "pickerdown": pickerMoveHighlight(1)
+        case "pickersubmit": pickerSubmit()
+        case "closepicker": picker = nil
         case "add": addPreset()
         case "delete": deleteSelected()
         case "hidemonitor": showMonitor = false

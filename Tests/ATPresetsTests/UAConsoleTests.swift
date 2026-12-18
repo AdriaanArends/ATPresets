@@ -128,6 +128,13 @@ struct UAConsoleTests {
         #expect(at.stripIndex == 0)
     }
 
+    @Test("an active TALKBACK input has no mixer strip (it lives in Console's monitor section)")
+    func talkback() {
+        let tree = devicesTree([("Apollo x4", true, [Ch(name: "ANALOG 1", fx: [AT]), Ch(name: "ANALOG 2"),
+                                                     Ch(name: "TALKBACK"), Ch(name: "N/A 1", active: false)], [])])
+        #expect(UAConsoleClient.findAutoTunes(tree)[0].stripLayout.devices == [["ANALOG 1", "ANALOG 2"]])
+    }
+
     @Test("each instance knows its device and strip position; aux inserts have no input index")
     func positions() {
         let found = UAConsoleClient.findAutoTunes(realSession)

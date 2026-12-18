@@ -3,6 +3,19 @@ import CoreMIDI
 import Foundation
 import Observation
 
+enum SidebarTab: String { case setlist, library }
+
+/// State of the "Add Presets" sheet (kept in the model: @State isn't available with the CLT).
+struct PresetPicker: Identifiable {
+    let id = UUID()
+    /// New songs go after this one; it moves to each song added, so they keep the picking order.
+    var insertAfter: UUID?
+    var search = ""
+    /// Row chosen with ↑ / ↓ (Return adds it).
+    var highlighted: UUID?
+    var added = 0
+}
+
 struct LogLine: Identifiable {
     enum Dir: String { case out = "OUT", inp = "IN ", bus = "BUS", uac = "UAC", sys = "SYS" }
     let id: Int
@@ -14,8 +27,21 @@ struct LogLine: Identifiable {
 @MainActor
 @Observable
 final class AppModel {
-    var presets: [Preset] = []
+    /// All Presets: every preset, each stored once (presets.json).
+    private(set) var library: [Preset] = [] { didSet { reindexLibrary() } }
+    /// Position of each preset in `library`, for fast lookups (kept in step by `library`'s didSet).
+    @ObservationIgnored private var libraryIndex: [UUID: Int] = [:]
+    /// Every setlist: name → its songs, as ids of library presets (Setlists/<name>.json).
+    private(set) var setlistOrder: [String: [UUID]] = [:]
+    /// The current song of the current setlist (what SHOW mode, next/previous and the remote use).
     private(set) var selectedID: UUID?
+    /// The preset selected in the All Presets tab.
+    private(set) var libraryID: UUID?
+    /// Which list the sidebar shows in PRESET mode (SHOW mode always shows the setlist).
+    var sidebarTab: SidebarTab = .setlist
+    var librarySearch = ""
+    /// The "Add Presets" sheet (nil = closed).
+    var picker: PresetPicker?
     var config = AppConfig()
 
     private(set) var destinations: [MIDIEndpointInfo] = []
@@ -44,6 +70,10 @@ final class AppModel {
     @ObservationIgnored private var lastSent: [String: UInt8] = [:]
     @ObservationIgnored private var lastFullSend = Date.distantPast
     @ObservationIgnored private var saveWork: DispatchWorkItem?
+    /// Current song per setlist, so switching back returns to where you were.
+    @ObservationIgnored private var setlistSelection: [String: UUID] = [:]
+    /// Setlists whose file needs writing on the next save.
+    @ObservationIgnored private var dirtySetlists: Set<String> = []
     @ObservationIgnored private var logSeq = 0
     @ObservationIgnored private var knownSourceNames: Set<String> = []
     @ObservationIgnored private let timeFormatter: DateFormatter = {
@@ -69,8 +99,47 @@ final class AppModel {
 
     // MARK: - Derived
 
-    var selectedIndex: Int? { presets.firstIndex { $0.id == selectedID } }
-    var selectedPreset: Preset? { selectedIndex.map { presets[$0] } }
+    /// The current setlist's songs, in order.
+    var presets: [Preset] { setlistIDs.compactMap { preset($0) } }
+    var setlistIDs: [UUID] { currentSetlist.flatMap { setlistOrder[$0] } ?? [] }
+    var selectedIndex: Int? { selectedID.flatMap { setlistIDs.firstIndex(of: $0) } }
+    var selectedPreset: Preset? { selectedIndex == nil ? nil : preset(selectedID) }
+    func preset(_ id: UUID?) -> Preset? {
+        guard let id, let i = libraryIndex[id], i < library.count, library[i].id == id else { return nil }
+        return library[i]
+    }
+
+    private func reindexLibrary() {
+        libraryIndex = Dictionary(library.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The preset the editor shows: the All Presets selection on that tab, otherwise the current song.
+    var editingID: UUID? { !isLive && sidebarTab == .library ? libraryID : selectedID }
+    var editingPreset: Preset? { preset(editingID) }
+
+    func isInCurrentSetlist(_ id: UUID) -> Bool { setlistIDs.contains(id) }
+    /// Names of the setlists a preset is in.
+    func setlists(containing id: UUID) -> [String] { savedSetlists.filter { setlistOrder[$0]?.contains(id) == true } }
+
+    /// The library, alphabetically, filtered by name or key ("halo", "A minor", "Am").
+    func librarySorted(matching query: String = "") -> [Preset] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let params = config.params
+        return library
+            .filter { q.isEmpty || Self.matches($0, q, params) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Name contains the query, or the query names the preset's key: "Am", "C#m", "Bb", "A minor",
+    /// "a min" (a key is matched from its start, so "o" doesn't match every "Minor").
+    static func matches(_ p: Preset, _ query: String, _ params: [ParamDef]) -> Bool {
+        let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        if p.name.range(of: query, options: opts) != nil { return true }
+        let key = p.keyName(params)                                 // "A Minor"
+        guard key != "—", let first = query.uppercased().first, "ABCDEFG".contains(first) else { return false }
+        if query.count >= 3, key.range(of: query, options: opts.union(.anchored)) != nil { return true }
+        return p.shortKeyName(params).compare(query, options: opts) == .orderedSame
+    }
     /// The IAC source that carries our own output back (same bus as the output). Never used as input.
     func isOutputBus(_ s: MIDIEndpointInfo) -> Bool {
         guard s.isIAC, let out = output else { return false }
@@ -171,7 +240,7 @@ final class AppModel {
     /// Sends the selected preset once. Used by the Test button (preset mode), Send (show mode),
     /// ⌘R and the remote "Resend" action. Throttled so repeated presses can't flood the bus.
     func sendCurrent() {
-        guard let p = selectedPreset else { return }
+        guard let p = isLive ? selectedPreset : editingPreset else { return }
         let now = Date()
         guard now.timeIntervalSince(lastFullSend) > 0.25 else { return }
         lastFullSend = now
@@ -196,71 +265,160 @@ final class AppModel {
 
     // MARK: - Presets
 
+    /// Makes a song of the current setlist the current one. In SHOW mode that recalls it (sends MIDI).
     func select(_ id: UUID?) {
-        guard let id, id != selectedID else { return }   // never deselect; only deleteSelected() clears
+        guard let id, id != selectedID, setlistIDs.contains(id) else { return }   // never deselect
         selectedID = id
+        rememberSelection()
         if isLive, let p = selectedPreset { sendPreset(p) }
-        scheduleSave()
+    }
+
+    /// Selects a preset in the All Presets tab (for editing; never sends anything).
+    func selectInLibrary(_ id: UUID?) {
+        guard let id, library.contains(where: { $0.id == id }) else { return }
+        libraryID = id
     }
 
     func next() {
-        guard !presets.isEmpty else { return }
-        let i = selectedIndex.map { min($0 + 1, presets.count - 1) } ?? 0
-        select(presets[i].id)
+        let ids = setlistIDs
+        guard !ids.isEmpty else { return }
+        let i = selectedIndex.map { min($0 + 1, ids.count - 1) } ?? 0
+        select(ids[i])
     }
 
     func previous() {
-        guard !presets.isEmpty else { return }
+        let ids = setlistIDs
+        guard !ids.isEmpty else { return }
         let i = selectedIndex.map { max($0 - 1, 0) } ?? 0
-        select(presets[i].id)
+        select(ids[i])
     }
 
-    func first() { if let p = presets.first { select(p.id) } }
+    func first() { select(setlistIDs.first) }
 
+    /// Puts a new or duplicated preset where the user is working: in the All Presets tab only into
+    /// the library; otherwise also into the setlist, after the current song, as the current song.
+    private func place(_ p: Preset, libraryAfter anchor: UUID?) {
+        let at = anchor.flatMap { a in library.firstIndex { $0.id == a } }.map { $0 + 1 } ?? library.count
+        library.insert(p, at: at)
+        if editingLibrary || currentSetlist == nil {
+            sidebarTab = .library
+            libraryID = p.id
+        } else {
+            addToSetlist([p.id], after: selectedID)
+            select(p.id)
+        }
+        scheduleSave()
+    }
+
+    /// The All Presets tab is the one being edited.
+    private var editingLibrary: Bool { !isLive && sidebarTab == .library }
+
+    /// New preset. Not in SHOW mode: it would go into the show and be recalled live.
     func addPreset() {
-        let p = Preset.fromDefaults("Preset \(presets.count + 1)", params: config.params)
-        let at = selectedIndex.map { $0 + 1 } ?? presets.count
-        presets.insert(p, at: at)
-        select(p.id)
+        guard !isLive else { return }
+        place(Preset.fromDefaults("Preset \(library.count + 1)", params: config.params), libraryAfter: nil)
     }
 
+    /// Copies the preset being edited (with " copy" added to its name).
     func duplicatePreset() {
-        guard let i = selectedIndex else { return }
-        var p = presets[i]
+        guard !isLive, var p = editingPreset else { return }
+        let source = p.id
         p.id = UUID()
         p.name = Preset.clampName(String(p.name.prefix(Preset.maxNameLength - 5)) + " copy")
-        presets.insert(p, at: i + 1)
-        select(p.id)
+        place(p, libraryAfter: source)
     }
 
+    /// The − button: removes the current song from the setlist (Setlist tab) or deletes the selected
+    /// preset everywhere (All Presets tab — the UI asks first when it's used in a setlist).
     func deleteSelected() {
-        guard let i = selectedIndex else { return }
-        presets.remove(at: i)
-        selectedID = nil
-        if !presets.isEmpty { select(presets[min(i, presets.count - 1)].id) }
+        if editingLibrary { deletePreset(libraryID) } else { removeFromSetlist(selectedID) }
+    }
+
+    /// Takes a song out of the current setlist. The preset itself stays in All Presets.
+    /// In SHOW mode the current song can't be removed: the next one would be recalled live.
+    func removeFromSetlist(_ id: UUID?) {
+        guard let id, let name = currentSetlist, let i = setlistOrder[name]?.firstIndex(of: id) else { return }
+        guard !(isLive && id == selectedID) else { return }
+        setlistOrder[name]!.remove(at: i)
+        markDirty(name)
+        if selectedID == id {
+            selectedID = nil
+            let ids = setlistIDs
+            if !ids.isEmpty { select(ids[min(i, ids.count - 1)]) }
+        }
+        append(.sys, "Removed “\(preset(id)?.name ?? "?")” from “\(name)”")
         scheduleSave()
+    }
+
+    /// Deletes a preset from the library and from every setlist it's in.
+    func deletePreset(_ id: UUID?) {
+        guard let id, let li = library.firstIndex(where: { $0.id == id }) else { return }
+        let name = library[li].name
+        let wasCurrentSong = selectedID == id
+        let songIndex = selectedIndex
+        for (setlist, ids) in setlistOrder where ids.contains(id) {
+            setlistOrder[setlist] = ids.filter { $0 != id }
+            markDirty(setlist)
+        }
+        library.remove(at: li)
+        if libraryID == id {
+            let sorted = librarySorted(matching: librarySearch)
+            // The preset that took its place in the alphabetical list (the new last one if it was last).
+            let next = sorted.firstIndex { $0.name.localizedStandardCompare(name) != .orderedAscending } ?? sorted.count - 1
+            libraryID = sorted.isEmpty ? nil : sorted[next].id
+        }
+        if wasCurrentSong {
+            selectedID = nil
+            let ids = setlistIDs
+            if !ids.isEmpty, let i = songIndex { select(ids[min(i, ids.count - 1)]) }
+        }
+        append(.sys, "Deleted preset “\(name)”")
+        scheduleSave()
+    }
+
+    /// Adds presets to the current setlist after `after` (at the end if nil or not in the list).
+    /// Presets already in it are skipped. Never changes the current song in SHOW mode (nothing is
+    /// sent); in PRESET mode an empty setlist gets its first song selected. Returns the ids added.
+    @discardableResult
+    func addToSetlist(_ ids: [UUID], after: UUID?) -> [UUID] {
+        guard let name = currentSetlist else { return [] }
+        var order = setlistOrder[name] ?? []
+        let new = ids.reduce(into: [UUID]()) { acc, id in
+            if !order.contains(id), !acc.contains(id), library.contains(where: { $0.id == id }) { acc.append(id) }
+        }
+        guard !new.isEmpty else { return [] }
+        let at = after.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? order.count
+        order.insert(contentsOf: new, at: at)
+        setlistOrder[name] = order
+        markDirty(name)
+        if selectedID == nil && !isLive { selectedID = new[0]; rememberSelection() }
+        scheduleSave()
+        return new
     }
 
     func movePresets(from: IndexSet, to: Int) {
-        presets.move(fromOffsets: from, toOffset: to)
+        guard let name = currentSetlist else { return }
+        setlistOrder[name]?.move(fromOffsets: from, toOffset: to)
+        markDirty(name)
         scheduleSave()
     }
 
+    /// Edits the preset shown in the editor (`editingPreset`). The change shows up in every setlist.
     func updateSelected(_ change: (inout Preset) -> Void) {
-        guard let i = selectedIndex else { return }
-        change(&presets[i])
+        guard let i = library.firstIndex(where: { $0.id == editingID }) else { return }
+        change(&library[i])
         scheduleSave()
     }
 
     func value(_ def: ParamDef) -> Double {
-        selectedPreset?.values[def.id] ?? def.defaultValue
+        editingPreset?.values[def.id] ?? def.defaultValue
     }
 
     func setValue(_ def: ParamDef, _ v: Double) {
-        guard let i = selectedIndex else { return }
+        guard let i = library.firstIndex(where: { $0.id == editingID }) else { return }
         let c = def.clamp(v)
-        presets[i].values[def.id] = c
-        if isLive { sendParam(def, c, force: false) }
+        library[i].values[def.id] = c
+        if isLive && editingID == selectedID { sendParam(def, c, force: false) }
         scheduleSave()
     }
 
@@ -639,151 +797,330 @@ final class AppModel {
             scheduleSave()
         }
         config.mode = .preset   // always start in PRESET mode (editing, nothing sent)
+
+        // The library (presets.json). Before format 3 this was the working setlist.
+        var oldWorkingList: [UUID]?        // set when upgrading from a pre-3 presets.json
+        var oldSelection: UUID?
+        let fresh: Bool
+        let presetsFileExists = FileManager.default.fileExists(atPath: Self.presetsURL.path)
         if let d = try? Data(contentsOf: Self.presetsURL), let lib = try? dec.decode(PresetLibrary.self, from: d) {
+            fresh = false
+            library = dedupedIDs(upgraded(lib.presets, from: lib.format).map(Self.sanitized))
+            if (lib.format ?? 1) < 3 {
+                oldWorkingList = library.map(\.id)
+                oldSelection = lib.selectedID
+            }
             if (lib.format ?? 1) < PresetFormat.current { scheduleSave() }   // rewrite in the current format
-            presets = upgraded(lib.presets, from: lib.format).map { var p = $0; p.name = Preset.clampName(p.name); p.notes = Preset.clampNotes(p.notes); return p }
-            selectedID = lib.selectedID
         } else {
-            var natural = Preset.fromDefaults("Natural", params: config.params)
-            natural.values["retuneSpeed"] = 40; natural.values["humanize"] = 30; natural.values["flexTune"] = 20
-            natural.notes = "Transparent correction for ballads."
-            var hard = Preset.fromDefaults("Hard Tune", params: config.params)
-            hard.values["retuneSpeed"] = 0; hard.values["humanize"] = 0; hard.values["flexTune"] = 0
-            hard.notes = "Classic robotic effect."
-            presets = [natural, hard]
-            selectedID = natural.id
+            // First launch (or presets.json can't be read): start empty — no example presets.
+            fresh = true
+            library = []
         }
-        if selectedIndex == nil { selectedID = presets.first?.id }
-        // What the current setlist looked like when last saved (for the unsaved-changes dot).
-        if let name = config.currentSetlist, let file = readSetlist(name) {
-            savedSnapshot = file.presets.map(Self.sanitized)
-        } else {
-            config.currentSetlist = nil
-            savedSnapshot = []
+
+        // Setlists. Old files with their own preset copies are merged into the library.
+        let files = ((try? FileManager.default.contentsOfDirectory(at: Self.setlistsDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        let setlistDec = JSONDecoder(); setlistDec.dateDecodingStrategy = .iso8601
+        var oldSetlists: [String] = []
+        var parsed: [(name: String, file: SetlistFile)] = []
+        for url in files {
+            guard let d = try? Data(contentsOf: url), let file = try? setlistDec.decode(SetlistFile.self, from: d) else {
+                append(.sys, "Could not read setlist “\(url.lastPathComponent)” — left as it is")
+                unreadableSetlists.append(url.deletingPathExtension().lastPathComponent)
+                continue
+            }
+            parsed.append((url.deletingPathExtension().lastPathComponent, file))
+            if file.presetIDs == nil { oldSetlists.append(url.deletingPathExtension().lastPathComponent) }
         }
-        refreshSetlists()
+        // presets.json damaged, or missing while setlists still list presets: the setlists would show
+        // up empty. Keep a copy of everything and say so (setlist files are only rewritten when edited).
+        let setlistsNeedLibrary = parsed.contains { !($0.file.presetIDs ?? []).isEmpty }
+        if presetsFileExists ? fresh : setlistsNeedLibrary {
+            backUp(as: "Before recovery")
+            let what = presetsFileExists ? "could not be read" : "is missing"
+            startupWarning = "Your presets file (presets.json) \(what), so ATPresets started without presets and your setlists look empty. Nothing else was changed: a copy of your files is in the data folder under Backups › “Before recovery”. Quit ATPresets and put presets.json from there (or from a Time Machine backup) back to get your presets back."
+            append(.sys, "⚠︎ presets.json \(what) — copied your files to Backups before continuing")
+        }
+        if oldWorkingList != nil || !oldSetlists.isEmpty { backUp(as: "Before All Presets upgrade") }
+        let known = Set(library.map(\.id))
+        for (name, file) in parsed {
+            if let ids = file.presetIDs {
+                var seen = Set<UUID>()
+                let valid = ids.filter { known.contains($0) && seen.insert($0).inserted }
+                // Ids of presets that don't exist are skipped here; the file keeps them until the
+                // setlist is next changed (never rewritten just because of this).
+                setlistOrder[name] = valid
+            } else {
+                let copies = upgraded(file.presets ?? [], from: file.format).map(Self.sanitized)
+                setlistOrder[name] = LibraryMerge.merge(copies, into: &library)
+                markDirty(name)
+            }
+            if let sel = file.selectedID { setlistSelection[name] = sel }
+        }
+
+        if let working = oldWorkingList {
+            // 1.2 and earlier: the working list was the setlist being played. Keep playing it.
+            if let cur = config.currentSetlist, let saved = setlistOrder[cur] {
+                if working != saved && !working.isEmpty {
+                    // It had unsaved changes: keep both versions.
+                    let name = SetlistFile.uniqueName("\(cur) (unsaved changes)", taken: takenSetlistNames)
+                    setlistOrder[name] = working
+                    markDirty(name)
+                    config.currentSetlist = name
+                }
+            } else if !working.isEmpty {
+                let name = SetlistFile.uniqueName("My Setlist", taken: takenSetlistNames)
+                setlistOrder[name] = working
+                markDirty(name)
+                config.currentSetlist = name
+            }
+            if let cur = config.currentSetlist, let sel = oldSelection { setlistSelection[cur] = sel }
+            append(.sys, "Presets upgraded: All Presets now holds every preset (\(library.count)); setlists list songs from it")
+            scheduleSave()
+        }
+        if let cur = config.currentSetlist, setlistOrder[cur] == nil { config.currentSetlist = nil }
+        restoreSelection()
+        libraryID = librarySorted().first?.id
+        if !dirtySetlists.isEmpty { scheduleSave() }
     }
 
     private static func sanitized(_ p: Preset) -> Preset {
         var p = p; p.name = Preset.clampName(p.name); p.notes = Preset.clampNotes(p.notes); return p
     }
 
+    /// A hand-edited presets.json could list an id twice; give the later ones new ids.
+    private func dedupedIDs(_ presets: [Preset]) -> [Preset] {
+        var seen = Set<UUID>()
+        return presets.map { p in
+            if seen.insert(p.id).inserted { return p }
+            var p = p; p.id = UUID(); seen.insert(p.id); return p
+        }
+    }
+
+    /// Copies presets.json, config.json and the Setlists folder to Backups/<label> <date>/ — before
+    /// upgrading the files, or when presets.json can't be read.
+    private func backUp(as label: String) {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let dest = Self.dir.appendingPathComponent("Backups/\(label) \(f.string(from: Date()))", isDirectory: true)
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+            for name in ["presets.json", "config.json", "Setlists"] {
+                let src = Self.dir.appendingPathComponent(name)
+                if fm.fileExists(atPath: src.path) { try fm.copyItem(at: src, to: dest.appendingPathComponent(name)) }
+            }
+            append(.sys, "Backed up your presets and setlists to “Backups/\(dest.lastPathComponent)”")
+        } catch {
+            append(.sys, "Backup to “Backups/\(dest.lastPathComponent)” failed: \(error.localizedDescription)")
+        }
+    }
+
     // MARK: - Setlists
 
     static var setlistsDir: URL { dir.appendingPathComponent("Setlists", isDirectory: true) }
-
-    private(set) var savedSetlists: [String] = []
-    private(set) var savedSnapshot: [Preset] = []
 
     // Song-list import (File › Import Songs from File…, or drop a file on the window)
     /// The import waiting for review in the sheet (nil = no sheet).
     var importReview: SongImport?
     private(set) var importBusy = false
     var importError: String?
+    /// Shown once after launch when presets.json couldn't be read (see load()).
+    var startupWarning: String?
+    /// Setlist files that couldn't be read: left alone, and their names stay taken.
+    private(set) var unreadableSetlists: [String] = []
     var importDropTargeted = false
-    /// Name offered by "Save As" for a setlist created by an import (the file's name).
-    private(set) var suggestedSetlistName: String?
 
     var currentSetlist: String? { config.currentSetlist }
-    var setlistTitle: String { config.currentSetlist ?? "Untitled setlist" }
-    /// Unsaved changes = presets differ from the saved file (selection doesn't count).
-    var setlistDirty: Bool { presets != savedSnapshot }
+    var setlistTitle: String { config.currentSetlist ?? "No setlist" }
+    var savedSetlists: [String] {
+        setlistOrder.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 
     private static func setlistURL(_ name: String) -> URL {
         setlistsDir.appendingPathComponent(name + ".json")
     }
 
+    /// Every setlist name in use, including files that couldn't be read (never overwritten).
+    var takenSetlistNames: [String] { savedSetlists + unreadableSetlists }
+
     func setlistExists(_ name: String) -> Bool {
-        FileManager.default.fileExists(atPath: Self.setlistURL(name).path)
+        takenSetlistNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+            || FileManager.default.fileExists(atPath: Self.setlistURL(name).path)   // e.g. added while running
     }
 
-    func refreshSetlists() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.setlistsDir, includingPropertiesForKeys: nil)) ?? []
-        savedSetlists = files.filter { $0.pathExtension == "json" }
-            .map { $0.deletingPathExtension().lastPathComponent }
-            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    /// The name a new setlist made from an imported file gets (its file name, made unique).
+    func importSetlistName(_ fileName: String) -> String {
+        let base = SetlistFile.sanitizeName((fileName as NSString).deletingPathExtension) ?? "Imported setlist"
+        return SetlistFile.uniqueName(base, taken: takenSetlistNames)
     }
 
-    private func readSetlist(_ name: String) -> SetlistFile? {
-        guard let d = try? Data(contentsOf: Self.setlistURL(name)) else { return nil }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        guard var file = try? dec.decode(SetlistFile.self, from: d) else { return nil }
-        file.presets = upgraded(file.presets, from: file.format)
-        return file
+    private func markDirty(_ name: String) { dirtySetlists.insert(name) }
+
+    private func rememberSelection() {
+        guard let name = currentSetlist else { return }
+        setlistSelection[name] = selectedID
+        markDirty(name)
+        scheduleSave()
+    }
+
+    /// The current setlist's remembered song, or its first.
+    private func restoreSelection() {
+        let ids = setlistIDs
+        let remembered = currentSetlist.flatMap { setlistSelection[$0] }
+        selectedID = remembered.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
     }
 
     private func upgraded(_ presets: [Preset], from format: Int?) -> [Preset] {
         PresetFormat.upgrade(presets, from: format, scale: config.params.first { $0.id == "scale" })
     }
 
-    /// Saves the working preset list under `name` (overwrites) and makes it the current setlist.
+    /// A new, empty setlist that becomes the current one. nil if the name is empty or taken.
     @discardableResult
-    func saveSetlist(as rawName: String) -> Bool {
-        guard let name = SetlistFile.sanitizeName(rawName) else { return false }
-        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
-        do {
-            try FileManager.default.createDirectory(at: Self.setlistsDir, withIntermediateDirectories: true)
-            let file = SetlistFile(name: name, presets: presets, selectedID: selectedID, savedAt: Date())
-            try enc.encode(file).write(to: Self.setlistURL(name), options: .atomic)
-        } catch {
-            append(.sys, "Saving setlist “\(name)” failed: \(error.localizedDescription)")
-            return false
-        }
-        config.currentSetlist = name
-        savedSnapshot = presets
-        suggestedSetlistName = nil
-        refreshSetlists()
-        append(.sys, "Saved setlist “\(name)” (\(presets.count) presets)")
-        scheduleSave()
-        return true
+    func createSetlist(_ rawName: String, with ids: [UUID] = []) -> String? {
+        guard let name = SetlistFile.sanitizeName(rawName), !setlistExists(name) else { return nil }
+        setlistOrder[name] = []
+        markDirty(name)
+        switchTo(name)
+        addToSetlist(ids, after: nil)
+        append(.sys, "New setlist “\(name)”")
+        return name
     }
 
-    /// Replaces the working list with a saved setlist. Never sends MIDI by itself.
+    /// Makes a setlist the current one. Never sends MIDI by itself.
     @discardableResult
     func openSetlist(_ name: String) -> Bool {
-        guard let file = readSetlist(name) else {
+        guard setlistOrder[name] != nil else {
             append(.sys, "Could not open setlist “\(name)”")
-            refreshSetlists()
             return false
         }
-        presets = file.presets.map(Self.sanitized)
-        selectedID = file.selectedID.flatMap { id in presets.contains { $0.id == id } ? id : nil } ?? presets.first?.id
-        savedSnapshot = presets
+        switchTo(name)
+        append(.sys, "Opened setlist “\(name)” (\(setlistIDs.count) songs)")
+        return true
+    }
+
+    private func switchTo(_ name: String) {
         config.currentSetlist = name
+        restoreSelection()
         lastSent.removeAll()
-        append(.sys, "Opened setlist “\(name)” (\(presets.count) presets)")
+        if !isLive { sidebarTab = .setlist }
+        scheduleSave()
+    }
+
+    @discardableResult
+    func renameSetlist(_ old: String, to rawName: String) -> Bool {
+        guard let ids = setlistOrder[old], let name = SetlistFile.sanitizeName(rawName) else { return false }
+        if name == old { return true }
+        // Only a change of capitals may reuse the old name; anything else must be free.
+        guard name.caseInsensitiveCompare(old) == .orderedSame || !setlistExists(name) else { return false }
+        try? FileManager.default.removeItem(at: Self.setlistURL(old))
+        dirtySetlists.remove(old)
+        setlistOrder[old] = nil
+        setlistOrder[name] = ids
+        setlistSelection[name] = setlistSelection.removeValue(forKey: old)
+        markDirty(name)
+        if config.currentSetlist == old { config.currentSetlist = name }
+        append(.sys, "Renamed setlist “\(old)” to “\(name)”")
         scheduleSave()
         return true
     }
 
-    /// Starts a blank, untitled setlist.
-    func newSetlist() {
-        presets = []; selectedID = nil
-        savedSnapshot = []
-        config.currentSetlist = nil
-        suggestedSetlistName = nil
-        lastSent.removeAll()
-        append(.sys, "New blank setlist")
-        scheduleSave()
+    /// A copy of a setlist (same songs, same presets) that becomes the current one.
+    @discardableResult
+    func duplicateSetlist(_ source: String, as rawName: String) -> Bool {
+        guard let ids = setlistOrder[source], createSetlist(rawName) != nil else { return false }
+        setlistOrder[currentSetlist!] = ids
+        restoreSelection()
+        return true
     }
 
-    /// Removes every preset from the current setlist (the saved file is untouched until you Save).
-    func clearSetlist() {
-        let n = presets.count
-        presets = []; selectedID = nil
-        append(.sys, "Cleared \(n) presets from “\(setlistTitle)”")
-        scheduleSave()
-    }
-
-    func deleteSavedSetlist(_ name: String) {
+    /// Deletes a setlist (its presets stay in All Presets).
+    func deleteSetlist(_ name: String) {
+        guard setlistOrder[name] != nil else { return }
         try? FileManager.default.removeItem(at: Self.setlistURL(name))
+        setlistOrder[name] = nil
+        setlistSelection[name] = nil
+        dirtySetlists.remove(name)
         if config.currentSetlist == name {
             config.currentSetlist = nil
-            savedSnapshot = []
+            selectedID = nil
         }
-        refreshSetlists()
-        append(.sys, "Deleted saved setlist “\(name)”")
+        append(.sys, "Deleted setlist “\(name)” (its presets are still in All Presets)")
         scheduleSave()
+    }
+
+    /// Removes every song from the current setlist (the presets stay in All Presets).
+    func clearSetlist() {
+        guard let name = currentSetlist else { return }
+        let n = setlistIDs.count
+        setlistOrder[name] = []
+        selectedID = nil
+        markDirty(name)
+        append(.sys, "Cleared \(n) songs from “\(name)”")
+        scheduleSave()
+    }
+
+    // MARK: - Add Presets sheet
+
+    /// Opens the searchable "Add Presets" sheet for the current setlist. New songs go after the
+    /// current song (at the end if there is none), each after the previous one.
+    func openPicker() {
+        guard currentSetlist != nil else { return }
+        picker = PresetPicker(insertAfter: selectedID)
+    }
+
+    /// What the sheet lists for its search text.
+    var pickerMatches: [Preset] { librarySorted(matching: picker?.search ?? "") }
+
+    /// Adds one preset from the sheet (keeps the order in which they were picked).
+    func pickerAdd(_ id: UUID) {
+        guard var pk = picker else { return }
+        let added = addToSetlist([id], after: pk.insertAfter ?? setlistIDs.last)
+        guard let last = added.last else { return }
+        pk.insertAfter = last
+        pk.added += 1
+        picker = pk
+    }
+
+    /// Return in the search field: adds the highlighted match (or the first not yet in the setlist).
+    /// With no match, creates a new preset named after the search text.
+    func pickerSubmit() {
+        guard let pk = picker else { return }
+        let matches = pickerMatches
+        if let h = pk.highlighted, matches.contains(where: { $0.id == h }), !isInCurrentSetlist(h) {
+            pickerAdd(h)
+        } else if let m = matches.first(where: { !isInCurrentSetlist($0.id) }) {
+            pickerAdd(m.id)
+        } else if matches.isEmpty {
+            pickerCreate()
+            return
+        } else {
+            NSSound.beep(); return
+        }
+        picker?.search = ""
+        picker?.highlighted = nil
+    }
+
+    /// Creates a preset named after the search text (default settings) and adds it.
+    func pickerCreate() {
+        guard let pk = picker, let name = Optional(Preset.clampName(pk.search.trimmingCharacters(in: .whitespaces))), !name.isEmpty else { return }
+        let p = Preset.fromDefaults(name, params: config.params)
+        library.append(p)
+        pickerAdd(p.id)
+        picker?.search = ""
+        picker?.highlighted = nil
+        append(.sys, "New preset “\(name)”")
+        scheduleSave()
+    }
+
+    /// ↑ / ↓ in the search field: moves between the presets that can still be added.
+    func pickerMoveHighlight(_ delta: Int) {
+        guard let pk = picker else { return }
+        let addable = pickerMatches.filter { !isInCurrentSetlist($0.id) }
+        guard !addable.isEmpty else { return }
+        // No highlight yet = the first addable one is (Return would add it).
+        let i = pk.highlighted.flatMap { h in addable.firstIndex { $0.id == h } } ?? 0
+        picker?.highlighted = addable[min(max(i + delta, 0), addable.count - 1)].id
     }
 
     // MARK: - Song-list import
@@ -804,9 +1141,11 @@ final class AppModel {
                 return
             }
             var review = SongImport(fileName: url.lastPathComponent, songs: songs, usedOCR: read.usedOCR,
-                                    replace: presets.isEmpty, templateID: nil)
+                                    target: presets.isEmpty ? .newSetlist : .currentSetlist, templateID: nil)
             // Importing the same list twice shouldn't double every song: start those unticked.
-            for i in review.songs.indices where isInSetlist(review.songs[i].name) { review.songs[i].include = false }
+            if review.target == .currentSetlist {
+                for i in review.songs.indices where isInSetlist(review.songs[i].name) { review.songs[i].include = false }
+            }
             importReview = review
             append(.sys, "Read \(songs.count) lines from “\(url.lastPathComponent)”\(read.usedOCR ? " (text recognition)" : "")")
         } catch {
@@ -816,10 +1155,35 @@ final class AppModel {
 
     func cancelImport() { importReview = nil }
 
-    /// A preset with this name (ignoring case and surrounding spaces) is already in the working setlist.
+    private static func normalized(_ name: String) -> String { name.trimmingCharacters(in: .whitespaces).lowercased() }
+
+    /// A preset with this name (ignoring case and surrounding spaces) is already in the current setlist.
     func isInSetlist(_ name: String) -> Bool {
-        let n = name.trimmingCharacters(in: .whitespaces).lowercased()
-        return !n.isEmpty && presets.contains { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == n }
+        let n = Self.normalized(name)
+        return !n.isEmpty && presets.contains { Self.normalized($0.name) == n }
+    }
+
+    /// The existing preset an imported song will use instead of creating a new one: same name, and
+    /// the same key (or no key in the file). nil = a new preset is made.
+    func existingPreset(for song: ImportedSong) -> Preset? {
+        sameName(song).first { p in song.key.map { keyMatches(p, $0) } ?? true }
+    }
+
+    /// A preset with the song's name but another key (a new preset is made; shown as a hint).
+    func sameNameOtherKey(_ song: ImportedSong) -> Preset? {
+        existingPreset(for: song) == nil ? sameName(song).first : nil
+    }
+
+    private func sameName(_ song: ImportedSong) -> [Preset] {
+        let n = Self.normalized(song.name)
+        guard !n.isEmpty else { return [] }
+        // Prefer one that's already in the current setlist.
+        return library.filter { Self.normalized($0.name) == n }.sorted { isInCurrentSetlist($0.id) && !isInCurrentSetlist($1.id) }
+    }
+
+    private func keyMatches(_ p: Preset, _ key: SongKey) -> Bool {
+        let probe = presetForImport(ImportedSong(name: "x", key: key, line: ""), template: p)
+        return probe.values["key"] == p.values["key"] && probe.values["scale"] == p.values["scale"]
     }
 
     /// Option index of the Key parameter for a pitch class (matches "C#"/"Db" etc. by sound).
@@ -854,29 +1218,48 @@ final class AppModel {
         return p
     }
 
-    /// Creates the presets of the reviewed import. Never sends MIDI (also not in SHOW mode).
-    /// "New setlist" replaces the working list — the caller asks about unsaved changes first.
+    /// Applies the reviewed import: songs that match an existing preset (name and key) use it, the
+    /// others become new presets in All Presets; then they go into the chosen setlist. Never sends
+    /// MIDI and never changes the current song in SHOW mode. Returns how many songs went in (songs
+    /// already in the setlist, or listed twice in the file, don't count).
     @discardableResult
     func applyImport() -> Int {
         guard let imp = importReview else { return 0 }
-        let template = imp.templateID.flatMap { id in presets.first { $0.id == id } }
-        let new = imp.songs
-            .filter { $0.include && !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
-            .map { presetForImport($0, template: template) }
+        let template = imp.templateID.flatMap { preset($0) }
+        let songs = imp.songs.filter { $0.include && !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
         importReview = nil
-        guard !new.isEmpty else { return 0 }
-        if imp.replace {
-            presets = []
-            savedSnapshot = []
-            config.currentSetlist = nil
-            suggestedSetlistName = SetlistFile.sanitizeName((imp.fileName as NSString).deletingPathExtension)
+        guard !songs.isEmpty else { return 0 }
+        var ids: [UUID] = [], created = 0
+        for song in songs {
+            if let existing = existingPreset(for: song) {
+                ids.append(existing.id)
+            } else {
+                let p = presetForImport(song, template: template)
+                library.append(p); ids.append(p.id); created += 1
+            }
         }
-        presets.append(contentsOf: new)
-        selectedID = new[0].id   // select without recalling (no MIDI)
-        lastSent.removeAll()
-        append(.sys, "Imported \(new.count) songs from “\(imp.fileName)”\(imp.replace ? " as a new setlist" : "")")
+        let unique = ids.reduce(into: [UUID]()) { if !$0.contains($1) { $0.append($1) } }
+        var target = imp.target
+        if target == .currentSetlist && currentSetlist == nil { target = .newSetlist }
+        let placed: Int
+        switch target {
+        case .currentSetlist:
+            let added = addToSetlist(unique, after: nil)
+            if !isLive, let first = added.first { selectedID = first; rememberSelection() }   // no recall
+            placed = added.count
+        case .newSetlist:
+            createSetlist(importSetlistName(imp.fileName), with: unique)
+            placed = setlistIDs.count
+        case .libraryOnly:
+            if !isLive { sidebarTab = .library; libraryID = unique.first }
+            placed = unique.count
+        }
+        let where_ = target == .libraryOnly ? "All Presets" : "“\(setlistTitle)”"
+        let skipped = songs.count - placed
+        append(.sys, "Imported \(placed) song\(placed == 1 ? "" : "s") from “\(imp.fileName)” into \(where_) (\(created) new preset\(created == 1 ? "" : "s"))"
+               + (skipped > 0 ? "; \(skipped) skipped (already in the setlist or listed twice)" : ""))
         scheduleSave()
-        return new.count
+        return placed
     }
 
     func revealSetlistsFolder() {
@@ -897,8 +1280,18 @@ final class AppModel {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
             try FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
-            try enc.encode(PresetLibrary(presets: presets, selectedID: selectedID)).write(to: Self.presetsURL, options: .atomic)
+            try enc.encode(PresetLibrary(presets: library)).write(to: Self.presetsURL, options: .atomic)
             try enc.encode(config).write(to: Self.configURL, options: .atomic)
+            if !dirtySetlists.isEmpty {
+                try FileManager.default.createDirectory(at: Self.setlistsDir, withIntermediateDirectories: true)
+                let senc = JSONEncoder(); senc.outputFormatting = [.prettyPrinted, .sortedKeys]; senc.dateEncodingStrategy = .iso8601
+                for name in dirtySetlists.sorted() {
+                    guard let ids = setlistOrder[name] else { continue }
+                    let file = SetlistFile(name: name, presetIDs: ids, selectedID: setlistSelection[name], savedAt: Date())
+                    try senc.encode(file).write(to: Self.setlistURL(name), options: .atomic)
+                }
+                dirtySetlists.removeAll()
+            }
         } catch {
             append(.sys, "Save failed: \(error.localizedDescription)")
         }
