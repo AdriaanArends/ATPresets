@@ -31,6 +31,8 @@ Building needs only the Xcode Command Line Tools. Copy `build/ATPresets.app` to 
   - A preset is stored once, so editing it changes it in every setlist (the editor shows which setlists use it).
   - The setlist menu above the list switches setlists and has New (⌘N), Rename, Duplicate and Delete. Setlists save automatically.
   - Up/down chevrons, or ⌘[ / ⌘], go to the previous/next song. In SHOW mode, selecting a song sends all its enabled CCs. ⌘R resends the current one.
+  - Entering SHOW mode or opening another setlist sends nothing by itself. If Auto-Tune doesn't have the song on screen yet, an orange **NOT SENT** banner appears: click it (or the song in the list), or press ⌘R. *Go to first preset* on that song sends it too. "Sent" means the app sent it; MIDI gives no confirmation from Auto-Tune, so changes made in the plug-in itself aren't noticed.
+  - If the MIDI output is missing (e.g. the IAC bus is offline), SHOW mode shows a red **NO MIDI OUTPUT** banner.
 - **Editor**: changing a control sends that CC straight away and saves it into the preset. Each preset has a Notes field and an optional Program Change that is sent before the CCs.
 - **Remote**: plugged-in controllers appear automatically, including ones plugged in while the app is running. Click *Learn* next to an action and press a button on the controller:
   - a CC with value > 0, a Note On, or a Program Change all count as a press;
@@ -81,6 +83,8 @@ Everything is stored in `~/Library/Application Support/ATPresets/` and saved aut
 - `presets.json` holds All Presets (format 3).
 - `Setlists/<name>.json` holds one setlist: the ids of its presets in order, plus its current song.
 - `config.json` holds the CC map, the output, the remote mappings and the current setlist.
+
+If `presets.json` or `config.json` can't be read, the app copies all files to `Backups/Before recovery <date>/`, starts without them and says so.
 
 Upgrading from 1.2 or earlier, where each setlist file held its own copies of the presets, happens on the first launch:
 - Every preset moves into All Presets. A preset that appears unchanged in several places is stored once. If the copies differ, each version is kept, so no setlist changes what it recalls.

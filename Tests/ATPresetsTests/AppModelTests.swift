@@ -128,10 +128,47 @@ struct AppModelTests {
         #expect(again.presets.map { $0.values["scale"] } == [1, 0])
     }
 
-    @Test("a broken config.json falls back to defaults instead of crashing")
+    @Test("a broken config.json falls back to defaults, keeps a copy of the file and shows a warning")
     func brokenConfig() throws {
         let m = try freshModel(config: "{ not json")
         #expect(m.config.params.count == ParamDef.autoTuneDefaults.count)
+        #expect(m.startupWarning?.contains("config.json) could not be read") == true)
+        #expect(m.startupWarning?.contains("presets.json") == false, "the presets are fine")
+        m.saveNow()                                              // replaces config.json with the defaults…
+        #expect(try backedUpFile("config.json") == "{ not json", "…but the damaged file is kept")
+        #expect(AppModel().startupWarning == nil, "only warned once")
+    }
+
+    @Test("config.json and presets.json both broken: one backup with both, one warning naming both")
+    func brokenConfigAndPresets() throws {
+        _ = try freshModel()
+        for f in ["config.json", "presets.json"] { try Data("{ \(f)".utf8).write(to: AppModel.dir.appendingPathComponent(f)) }
+        let m = AppModel()
+        #expect(m.startupWarning?.contains("config.json") == true && m.startupWarning?.contains("presets.json") == true)
+        #expect(try backedUpFile("config.json") == "{ config.json")
+        #expect(try backedUpFile("presets.json") == "{ presets.json")
+    }
+
+    @Test("a broken config.json that can't be backed up is not overwritten")
+    func brokenConfigNoBackup() throws {
+        _ = try freshModel(empty: true)
+        let url = AppModel.dir.appendingPathComponent("config.json")
+        try Data("{ not json".utf8).write(to: url)
+        try Data().write(to: AppModel.dir.appendingPathComponent("Backups"))   // a file in the way: no backup possible
+        let m = AppModel()
+        #expect(m.startupWarning?.contains("could not be copied") == true)
+        m.addPreset()
+        m.saveNow()
+        #expect(try String(contentsOf: url, encoding: .utf8) == "{ not json")
+        #expect(AppModel().library.count == 1, "presets are still saved")
+    }
+
+    /// The text of a file in the (only) "Before recovery" backup.
+    private func backedUpFile(_ name: String) throws -> String {
+        let dir = AppModel.dir.appendingPathComponent("Backups")
+        let backups = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("Before recovery") }
+        try #require(backups.count == 1)
+        return try String(contentsOf: dir.appendingPathComponent("\(backups[0])/\(name)"), encoding: .utf8)
     }
 
     // MARK: Navigation & editing
@@ -229,6 +266,108 @@ struct AppModelTests {
         m.setMode(.show)
         m.previous()
         #expect(m.log.contains { $0.text.contains("Recall “Natural”") })
+    }
+
+    /// Stands in for the MIDI output: records what is sent, and can be made to fail.
+    private final class FakeOutput { var sent: [MIDIMsg] = []; var status: OSStatus = noErr }
+    private func connect(_ m: AppModel) -> FakeOutput {
+        let out = FakeOutput()
+        m.testOutput = { out.sent.append($0); return out.status }
+        return out
+    }
+
+    @Test("entering SHOW mode sends nothing but says the song isn't sent; First sends it, once")
+    func notSentAfterEnteringShow() throws {
+        let m = try freshModel()
+        let out = connect(m)
+        #expect(!m.currentSongNotSent, "PRESET mode never warns")
+        m.setMode(.show)
+        #expect(out.sent.isEmpty && m.currentSongNotSent)
+        m.first()                                                // already the first song
+        #expect(!m.currentSongNotSent)
+        #expect(out.sent.count == m.config.params.filter(\.enabled).count)
+        let n = out.sent.count
+        m.first(); m.previous()
+        #expect(out.sent.count == n, "already sent: not sent again")
+    }
+
+    @Test("switching songs in SHOW mode sends them, so there's no warning; Next on an unsent last song sends it")
+    func notSentAndNext() throws {
+        let m = try freshModel()
+        let out = connect(m)
+        m.setMode(.show)
+        m.next()
+        #expect(!out.sent.isEmpty && !m.currentSongNotSent)
+        m.setMode(.preset)
+        m.updateSelected { $0.values["retuneSpeed"] = 200 }      // edited after it was sent
+        m.setMode(.show)
+        #expect(m.currentSongNotSent)
+        out.sent = []
+        m.next()                                                 // stays on the last song
+        #expect(m.selectedPreset?.name == "Hard Tune" && !out.sent.isEmpty && !m.currentSongNotSent)
+    }
+
+    @Test("a song tested in PRESET mode counts as sent; the Program Change counts too")
+    func testedSongIsSent() throws {
+        let m = try freshModel()
+        _ = connect(m)
+        m.updateSelected { $0.programChange = 5 }
+        m.sendCurrent()
+        m.setMode(.show)
+        #expect(!m.currentSongNotSent)
+        m.setMode(.preset)
+        m.updateSelected { $0.programChange = 6 }
+        m.setMode(.show)
+        #expect(m.currentSongNotSent)
+    }
+
+    @Test("opening another setlist in SHOW mode sends nothing but says the song isn't sent")
+    func notSentAfterOpeningSetlist() throws {
+        let m = try freshModel()
+        m.createSetlist("Other", with: [m.presets[1].id])
+        m.openSetlist("My Setlist")
+        let out = connect(m)
+        m.setMode(.show)
+        m.first()
+        out.sent = []
+        m.openSetlist("Other")
+        #expect(out.sent.isEmpty && m.currentSongNotSent)
+        m.sendCurrent()
+    }
+
+    @Test("a raw test CC that changes one of the song's values makes it unsent; an unrelated CC doesn't")
+    func rawSendChangesSong() throws {
+        let m = try freshModel()
+        _ = connect(m)
+        m.setMode(.show)
+        m.first()
+        m.sendRaw(cc: 119, value: 1, channel: 1)
+        #expect(!m.currentSongNotSent)
+        m.sendRaw(cc: 23, value: 99, channel: 1)                 // Retune Speed
+        #expect(m.currentSongNotSent)
+    }
+
+    @Test("a failed send leaves the song marked as not sent")
+    func failedSendIsNotSent() throws {
+        let m = try freshModel()
+        let out = connect(m)
+        out.status = -1
+        m.setMode(.show)
+        m.next()
+        #expect(!out.sent.isEmpty && m.currentSongNotSent)
+    }
+
+    @Test("without an output: SHOW mode says why, by name when the chosen bus is offline, and songs stay unsent")
+    func outputProblem() throws {
+        let m = try freshModel()
+        #expect(m.outputProblem == "No MIDI output is chosen")
+        m.config.outputName = "IAC Driver UAD"
+        #expect(m.outputProblem == "“IAC Driver UAD” is offline")
+        m.setMode(.show)
+        m.next()
+        #expect(m.currentSongNotSent, "dropped, not sent")
+        _ = connect(m)
+        #expect(m.outputProblem == nil && m.currentSongNotSent, "back online: still has to be sent")
     }
 
     @Test("MIDI Monitor visibility is remembered separately per mode")

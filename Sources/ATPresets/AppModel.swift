@@ -68,6 +68,11 @@ final class AppModel {
 
     @ObservationIgnored private let engine = MIDIEngine()
     @ObservationIgnored private var lastSent: [String: UInt8] = [:]
+    /// The last value that really went out per MIDI control: what Auto-Tune has now, as far as we know.
+    /// Used to tell whether the current song has been sent.
+    private var delivered: [MIDIControl: UInt8] = [:]
+    /// Test hook: receives messages instead of the MIDI output (tests have no real output).
+    @ObservationIgnored var testOutput: ((MIDIMsg) -> OSStatus)?
     @ObservationIgnored private var lastFullSend = Date.distantPast
     @ObservationIgnored private var saveWork: DispatchWorkItem?
     /// Current song per setlist, so switching back returns to where you were.
@@ -200,26 +205,39 @@ final class AppModel {
         config.outputUniqueID = uid
         config.outputName = destinations.first { $0.uniqueID == uid }?.name
         lastSent.removeAll()
+        delivered.removeAll()   // whatever listens on the new output hasn't received anything yet
         scheduleSave()
+    }
+
+    /// Why nothing can be sent right now (nil = there is a MIDI output). Shown on stage in SHOW mode.
+    var outputProblem: String? {
+        if testOutput != nil || output != nil { return nil }
+        if let midiError { return midiError }
+        return config.outputName.map { "“\($0)” is offline" } ?? "No MIDI output is chosen"
     }
 
     // MARK: - Sending
 
     private func send(_ m: MIDIMsg, label: String) {
-        guard let out = output else {
+        let s: OSStatus
+        if let testOutput {
+            s = testOutput(m)
+        } else if let out = output {
+            s = engine.send(m, to: out.ref)
+        } else {
             append(.sys, "No output — dropped \(m.summary)  \(label)")
             return
         }
-        let s = engine.send(m, to: out.ref)
+        delivered[m.control] = s == noErr ? m.controlValue : nil
         append(.out, "\(m.summary)  [\(m.hex)]  \(label)" + (s == noErr ? "" : "  ⚠︎ err \(s)"))
     }
 
     private func sendParam(_ def: ParamDef, _ value: Double, force: Bool) {
         guard def.enabled else { return }
-        let mv = def.midiValue(for: value)
-        if !force, lastSent[def.id] == mv { return }   // de-dupe slider drags
-        lastSent[def.id] = mv
-        send(.cc(def.cc, mv, channel: def.channel), label: "\(def.name) = \(def.display(value))")
+        let m = def.message(for: value)
+        if !force, lastSent[def.id] == m.d2 { return }   // de-dupe slider drags
+        lastSent[def.id] = m.d2
+        send(m, label: "\(def.name) = \(def.display(value))")
     }
 
     // MARK: - Mode
@@ -259,6 +277,21 @@ final class AppModel {
 
     func resend() { sendCurrent() }
 
+    /// Everything recalling a preset sends, in order (see sendPreset).
+    private func messages(for p: Preset) -> [MIDIMsg] {
+        (p.programChange.map { [.program($0, channel: config.programChangeChannel)] } ?? [])
+            + config.params.filter(\.enabled).map { $0.message(for: p.values[$0.id] ?? $0.defaultValue) }
+    }
+
+    /// SHOW mode: the song on screen isn't what was last sent to Auto-Tune — after entering SHOW mode
+    /// or opening a setlist (neither sends anything), or when sending it failed.
+    var currentSongNotSent: Bool {
+        guard isLive, let p = selectedPreset else { return false }
+        // Per control, the last message wins (two parameters could share a CC).
+        let wanted = messages(for: p).reduce(into: [MIDIControl: UInt8]()) { $0[$1.control] = $1.controlValue }
+        return wanted.contains { delivered[$0.key] != $0.value }
+    }
+
     func sendRaw(cc: Int, value: Int, channel: Int) {
         send(.cc(cc, UInt8(clamping: value), channel: channel), label: "Test")
     }
@@ -283,17 +316,23 @@ final class AppModel {
         let ids = setlistIDs
         guard !ids.isEmpty else { return }
         let i = selectedIndex.map { min($0 + 1, ids.count - 1) } ?? 0
-        select(ids[i])
+        go(to: ids[i])
     }
 
     func previous() {
         let ids = setlistIDs
         guard !ids.isEmpty else { return }
         let i = selectedIndex.map { max($0 - 1, 0) } ?? 0
-        select(ids[i])
+        go(to: ids[i])
     }
 
-    func first() { select(setlistIDs.first) }
+    func first() { go(to: setlistIDs.first) }
+
+    /// Next / previous / first. If that is the song already on screen and it hasn't been sent yet
+    /// (e.g. "first" right after entering SHOW mode), sends it.
+    private func go(to id: UUID?) {
+        if id != nil, id == selectedID, currentSongNotSent { sendCurrent() } else { select(id) }
+    }
 
     /// Puts a new or duplicated preset where the user is working: in the All Presets tab only into
     /// the library; otherwise also into the setlist, after the current song, as the current song.
@@ -789,8 +828,11 @@ final class AppModel {
 
     private func load() {
         let dec = JSONDecoder()
+        var configDamaged = false
         if let d = try? Data(contentsOf: Self.configURL), let c = try? dec.decode(AppConfig.self, from: d) {
             config = c
+        } else {
+            configDamaged = FileManager.default.fileExists(atPath: Self.configURL.path)
         }
         if ParamDef.migrateParamDefs(&config.params) {
             append(.sys, "Parameter list updated: Key and Scale send Auto-Tune's own CC values; parameters Auto-Tune can't map over MIDI were removed")
@@ -836,11 +878,26 @@ final class AppModel {
         // presets.json damaged, or missing while setlists still list presets: the setlists would show
         // up empty. Keep a copy of everything and say so (setlist files are only rewritten when edited).
         let setlistsNeedLibrary = parsed.contains { !($0.file.presetIDs ?? []).isEmpty }
+        // config.json damaged: the next save would replace it with default settings. Same protection.
+        var problems: [String] = []
         if presetsFileExists ? fresh : setlistsNeedLibrary {
-            backUp(as: "Before recovery")
             let what = presetsFileExists ? "could not be read" : "is missing"
-            startupWarning = "Your presets file (presets.json) \(what), so ATPresets started without presets and your setlists look empty. Nothing else was changed: a copy of your files is in the data folder under Backups › “Before recovery”. Quit ATPresets and put presets.json from there (or from a Time Machine backup) back to get your presets back."
-            append(.sys, "⚠︎ presets.json \(what) — copied your files to Backups before continuing")
+            problems.append("Your presets file (presets.json) \(what), so ATPresets started without presets and your setlists look empty.")
+            append(.sys, "⚠︎ presets.json \(what)")
+        }
+        if configDamaged {
+            problems.append("Your settings file (config.json) could not be read, so ATPresets started with default settings. Check the CC Map, the MIDI output, the remote mapping and the current setlist before a show.")
+            append(.sys, "⚠︎ config.json could not be read — using default settings")
+        }
+        if !problems.isEmpty {
+            if backUp(as: "Before recovery") {
+                problems.append("A copy of your files is in the data folder under Backups › “Before recovery”. To go back: quit ATPresets, then put a repaired or older copy of the file (e.g. from Time Machine) in the data folder.")
+            } else {
+                keepConfigFile = configDamaged
+                problems.append("Your files could not be copied to Backups. Copy the data folder yourself before you change anything."
+                                + (configDamaged ? " Until ATPresets is reopened, changed settings are not saved, so config.json stays as it is." : ""))
+            }
+            startupWarning = problems.joined(separator: "\n\n")
         }
         if oldWorkingList != nil || !oldSetlists.isEmpty { backUp(as: "Before All Presets upgrade") }
         let known = Set(library.map(\.id))
@@ -899,8 +956,9 @@ final class AppModel {
     }
 
     /// Copies presets.json, config.json and the Setlists folder to Backups/<label> <date>/ — before
-    /// upgrading the files, or when presets.json can't be read.
-    private func backUp(as label: String) {
+    /// upgrading the files, or when presets.json or config.json can't be read. False if that failed.
+    @discardableResult
+    private func backUp(as label: String) -> Bool {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let dest = Self.dir.appendingPathComponent("Backups/\(label) \(f.string(from: Date()))", isDirectory: true)
         let fm = FileManager.default
@@ -911,8 +969,10 @@ final class AppModel {
                 if fm.fileExists(atPath: src.path) { try fm.copyItem(at: src, to: dest.appendingPathComponent(name)) }
             }
             append(.sys, "Backed up your presets and setlists to “Backups/\(dest.lastPathComponent)”")
+            return true
         } catch {
             append(.sys, "Backup to “Backups/\(dest.lastPathComponent)” failed: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -925,8 +985,10 @@ final class AppModel {
     var importReview: SongImport?
     private(set) var importBusy = false
     var importError: String?
-    /// Shown once after launch when presets.json couldn't be read (see load()).
+    /// Shown once after launch when presets.json or config.json couldn't be read (see load()).
     var startupWarning: String?
+    /// config.json is damaged and couldn't be backed up: don't overwrite the only copy.
+    @ObservationIgnored private var keepConfigFile = false
     /// Setlist files that couldn't be read: left alone, and their names stay taken.
     private(set) var unreadableSetlists: [String] = []
     var importDropTargeted = false
@@ -1281,7 +1343,7 @@ final class AppModel {
         do {
             try FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
             try enc.encode(PresetLibrary(presets: library)).write(to: Self.presetsURL, options: .atomic)
-            try enc.encode(config).write(to: Self.configURL, options: .atomic)
+            if !keepConfigFile { try enc.encode(config).write(to: Self.configURL, options: .atomic) }
             if !dirtySetlists.isEmpty {
                 try FileManager.default.createDirectory(at: Self.setlistsDir, withIntermediateDirectories: true)
                 let senc = JSONEncoder(); senc.outputFormatting = [.prettyPrinted, .sortedKeys]; senc.dateEncodingStrategy = .iso8601

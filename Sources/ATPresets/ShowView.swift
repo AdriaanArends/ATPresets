@@ -1,11 +1,20 @@
 import SwiftUI
 
 /// SHOW mode main area: only what matters on stage — preset name, bypass state, key, notes.
-/// Everything is read-only except the bypass tile (click = ⌘B).
+/// Everything is read-only except the bypass tile (click = ⌘B) and the "not sent" banner (click = ⌘R).
 struct ShowView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        VStack(spacing: 0) {
+            ShowWarningBanner()
+            stage
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var stage: some View {
         if let p = model.selectedPreset {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .top, spacing: 16) {
@@ -61,6 +70,42 @@ struct ShowView: View {
     private var positionText: String {
         guard let i = model.selectedIndex else { return "" }
         return "SONG \(i + 1) / \(model.presets.count)"
+    }
+}
+
+/// Across the top of the stage view when Auto-Tune doesn't have the song on screen: no MIDI output (red),
+/// or the song hasn't been sent yet (orange; click sends it). Nothing when all is well.
+private struct ShowWarningBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let problem = model.outputProblem {
+            banner(icon: "exclamationmark.octagon.fill", title: "NO MIDI OUTPUT — songs don't reach Auto-Tune",
+                   detail: "\(problem). Check IAC Driver in Audio MIDI Setup, or Connections › Output in PRESET mode.", color: Color(red: 0.75, green: 0.1, blue: 0.1))
+        } else if model.currentSongNotSent {
+            Button { model.sendCurrent() } label: {
+                banner(icon: "paperplane.fill", title: "NOT SENT — Auto-Tune doesn't have this song yet",
+                       detail: "Click here or press ⌘R to send it.", color: Color(red: 0.75, green: 0.36, blue: 0))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func banner(icon: String, title: String, detail: String, color: Color) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.system(size: 28))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.title2.weight(.bold))
+                Text(detail).font(.body)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 28).padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(color)   // dark enough for white text
     }
 }
 

@@ -54,6 +54,8 @@ struct ParamDef: Codable, Identifiable, Hashable {
         }
     }
 
+    func message(for raw: Double) -> MIDIMsg { .cc(cc, midiValue(for: raw), channel: channel) }
+
     func display(_ raw: Double) -> String {
         let v = clamp(raw)
         switch kind {
@@ -376,6 +378,12 @@ enum LibraryMerge {
 
 // MARK: - MIDI message
 
+/// What a message sets: one CC on one channel, or a channel's Program.
+struct MIDIControl: Hashable {
+    var status: UInt8
+    var number: UInt8
+}
+
 struct MIDIMsg: Hashable {
     var status: UInt8
     var d1: UInt8
@@ -383,6 +391,10 @@ struct MIDIMsg: Hashable {
 
     var type: UInt8 { status & 0xF0 }
     var channel: Int { Int(status & 0x0F) + 1 }
+
+    /// The control this message sets and the value it gives it (a Program Change has no number: d1 is the value).
+    var control: MIDIControl { MIDIControl(status: status, number: type == 0xC0 ? 0 : d1) }
+    var controlValue: UInt8 { type == 0xC0 ? d1 : d2 }
 
     static func cc(_ number: Int, _ value: UInt8, channel: Int) -> MIDIMsg {
         MIDIMsg(status: 0xB0 | UInt8((channel - 1) & 0x0F), d1: UInt8(number & 0x7F), d2: value & 0x7F)

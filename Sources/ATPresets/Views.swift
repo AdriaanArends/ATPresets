@@ -49,7 +49,7 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.picker }, set: { model.picker = $0 })) { _ in
             PresetPickerView().environment(model)
         }
-        .alert("Presets could not be loaded", isPresented: Binding(get: { model.startupWarning != nil },
+        .alert("Some of your files could not be loaded", isPresented: Binding(get: { model.startupWarning != nil },
                                                                    set: { if !$0 { model.startupWarning = nil } })) {
             Button("Show Data Folder") { model.startupWarning = nil; model.revealDataFolder() }
             Button("OK") { model.startupWarning = nil }
@@ -134,7 +134,8 @@ struct ModeBar: View {
             .frame(width: 200)
             .help("⌘1 Preset mode · ⌘2 Show mode")
             if model.isLive {
-                Label("LIVE — changes and preset switches are sent", systemImage: "dot.radiowaves.left.and.right")
+                Label(model.outputProblem == nil ? "LIVE — changes and preset switches are sent" : "LIVE — but no MIDI output",
+                      systemImage: "dot.radiowaves.left.and.right")
                     .foregroundStyle(.red)
             } else {
                 Text("Editing — nothing is sent until you press Test")
@@ -211,13 +212,22 @@ private struct SetlistPane: View {
                 // Clicking empty space in the list reports a nil selection; ignore it so a song stays selected.
                 List(selection: Binding(get: { model.selectedID }, set: { if let id = $0 { model.select(id) } })) {
                     ForEach(Array(model.presets.enumerated()), id: \.element.id) { i, p in
+                        let notSent = p.id == model.selectedID && model.currentSongNotSent
                         HStack(spacing: 6) {
                             Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
                             Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1)
                             Spacer(minLength: 4)
+                            if notSent {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                                    .help("Not sent to Auto-Tune yet — click to send")
+                            }
                             if !p.notes.isEmpty { Image(systemName: "note.text").foregroundStyle(.secondary) }
                             Text(p.shortKeyName(model.config.params)).font(.caption).foregroundStyle(.secondary)
                         }
+                        .contentShape(Rectangle())
+                        // The list ignores a click on the song that's already selected, so an unsent one
+                        // needs its own click to send it.
+                        .simultaneousGesture(TapGesture().onEnded { model.sendCurrent() }, including: notSent ? .all : .subviews)
                         .tag(p.id)
                         .contextMenu {
                             // On stage the current song can't be removed (the next one would be recalled live).
