@@ -2,6 +2,10 @@
 
 A stand alone native macOS app  for managing Auto-Tune presets in UAD Console. It sends MIDI CC through an IAC Driver bus to UAD Console, which passes it on to Antares Auto-Tune (Realtime Advanced) in the UAD Console.
 
+## Download
+
+Get the DMG from [Releases](https://github.com/AdriaanArends/ATPresets/releases). It needs macOS 14 or newer (Apple Silicon or Intel); `READ ME FIRST.txt` in the DMG explains the installation and the MIDI setup.
+
 ## Build & run
 
 ```sh
@@ -14,7 +18,7 @@ Building needs only the Xcode Command Line Tools. Copy `build/ATPresets.app` to 
 
 ## One-time routing setup
 
-1. **IAC bus**: in Audio MIDI Setup › Window › Show MIDI Studio › IAC Driver, tick *Device is online*. Your bus "UAD CONSOLE" is already set up. The app picks the first IAC bus automatically; you can change it under Connections › Output.
+1. **IAC bus**: in Audio MIDI Setup › Window › Show MIDI Studio › IAC Driver, tick *Device is online*. Add a bus for ATPresets (e.g. "UAD CONSOLE"). The app picks the first IAC bus automatically; you can change it under Connections › Output.
 2. **UAD Console**: go to Settings › MIDI › Device and select that IAC bus.
 3. **Auto-Tune** (the plugin's Preferences):
    - set *MIDI Input Channel* to 1 (or Omni);

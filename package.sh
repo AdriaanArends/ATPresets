@@ -9,6 +9,7 @@ STAGE=$(mktemp -d)
 APP="$STAGE/ATPresets.app"
 mkdir -p "$APP/Contents/MacOS"
 cp .build/release/ATPresets "$APP/Contents/MacOS/ATPresets"
+strip -S -x "$APP/Contents/MacOS/ATPresets"   # no debug info: it holds folder paths of this Mac
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :ATBuildDate string $(date -u +%Y-%m-%dT%H:%M:%SZ)" "$APP/Contents/Info.plist"   # shown in the window title
 codesign --force --deep --sign - "$APP"
