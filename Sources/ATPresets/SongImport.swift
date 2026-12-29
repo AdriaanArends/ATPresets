@@ -40,6 +40,8 @@ struct SongImport: Identifiable {
     var usedOCR: Bool
     /// Where the songs go.
     var target: ImportTarget = .currentSetlist
+    /// Whose songs these are ("" = not set). Every new preset gets it.
+    var artist = ""
     /// Preset whose other settings (retune speed, humanize, …) the new presets copy; nil = defaults.
     var templateID: UUID?
 
@@ -249,7 +251,7 @@ enum SongListReader {
     }
 
     static var supportedTypes: [UTType] {
-        var t: [UTType] = [.plainText, .text, .commaSeparatedText, .tabSeparatedText, .utf8PlainText, .rtf, .rtfd,
+        var t: [UTType] = [PresetExportFile.contentType, .plainText, .text, .commaSeparatedText, .tabSeparatedText, .utf8PlainText, .rtf, .rtfd,
                            .html, .pdf, .image]
         for ext in ["docx", "doc", "odt", "md", "markdown"] {
             if let u = UTType(filenameExtension: ext) { t.append(u) }

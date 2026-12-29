@@ -22,8 +22,19 @@ struct PresetPickerView: View {
                             if model.picker?.search.isEmpty ?? true { model.picker = nil } else { model.picker?.search = "" }
                         })
                         .frame(height: 28)
-                    Text(hint(pk))
-                        .font(.callout).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(hint(pk))
+                            .font(.callout).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        if !model.artists.isEmpty {
+                            Menu(ArtistFilterPicker.label(pk.artist)) {
+                                ArtistFilterPicker(selection: Binding(get: { model.picker?.artist ?? .all },
+                                                                      set: { model.picker?.artist = $0; model.picker?.highlighted = nil }))
+                            }
+                            .fixedSize()
+                            .help("Show the presets of one artist. A new preset gets this artist.")
+                        }
+                    }
                 }
                 .padding(14)
                 Divider()
@@ -36,18 +47,32 @@ struct PresetPickerView: View {
                         let typed = pk.search.trimmingCharacters(in: .whitespaces)
                         if !typed.isEmpty && !matches.contains(where: { $0.name.caseInsensitiveCompare(typed) == .orderedSame }) {
                             Button { model.pickerCreate() } label: {
-                                Label("New preset “\(Preset.clampName(typed))”", systemImage: "plus.circle")
+                                Label("New preset “\(Preset.clampName(typed))”" + (pk.artist.artistName.map { " by \($0)" } ?? ""),
+                                      systemImage: "plus.circle")
+                                    .multilineTextAlignment(.leading)
                             }
                             .buttonStyle(.borderless)
                             .help(matches.isEmpty ? "Return creates it and adds it to the setlist" : "Creates it with default settings and adds it")
+                        }
+                        if model.pickerHiddenMatches > 0 {
+                            Button("Show \(model.pickerHiddenMatches) more from other artists") {
+                                model.picker?.artist = .all; model.picker?.highlighted = nil
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                    .overlay {
+                        if model.library.isEmpty && pk.search.trimmingCharacters(in: .whitespaces).isEmpty {
+                            ContentUnavailableView("No presets yet", systemImage: "music.note.list",
+                                                   description: Text("Type a song name and press Return to create it."))
                         }
                     }
                     .onChange(of: pk.highlighted) { _, id in if let id { proxy.scrollTo(id) } }
                 }
                 Divider()
                 HStack {
-                    Text(pk.added == 0 ? "\(model.presets.count) songs in this setlist"
-                         : "\(pk.added) added · \(model.presets.count) songs in this setlist")
+                    let n = model.presets.count
+                    Text((pk.added == 0 ? "" : "\(pk.added) added · ") + "\(n) song\(n == 1 ? "" : "s") in this setlist")
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Done") { model.picker = nil }
@@ -85,9 +110,11 @@ private struct PickerRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(preset.name.isEmpty ? "Untitled" : preset.name).lineLimit(1)
                 let others = model.setlists(containing: preset.id).filter { $0 != model.currentSetlist }
-                if !others.isEmpty {
-                    Text("In " + others.map { "“\($0)”" }.joined(separator: ", "))
-                        .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                let details = [preset.artist, others.isEmpty ? "" : "In " + others.map { "“\($0)”" }.joined(separator: ", ")]
+                    .filter { !$0.isEmpty }
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 6)

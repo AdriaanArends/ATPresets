@@ -244,7 +244,7 @@ struct AppModelTests {
         #expect(m.paramChannel == 16 && m.config.params.allSatisfy { $0.channel == 16 })
         m.updateParam("retuneSpeed") { $0.cc = 99 }
         m.resetParamMap()
-        #expect(m.config.params.first { $0.id == "retuneSpeed" }?.cc == 23)
+        #expect(m.config.params.first { $0.id == "retuneSpeed" }?.cc == 1)
         #expect(m.paramChannel == 16)
     }
 
@@ -343,7 +343,7 @@ struct AppModelTests {
         m.first()
         m.sendRaw(cc: 119, value: 1, channel: 1)
         #expect(!m.currentSongNotSent)
-        m.sendRaw(cc: 23, value: 99, channel: 1)                 // Retune Speed
+        m.sendRaw(cc: 1, value: 99, channel: 1)                 // Retune Speed
         #expect(m.currentSongNotSent)
     }
 
@@ -829,7 +829,7 @@ struct AppModelTests {
         await m.beginImport(try songFile("halo - Am\nHalo - D"))
         let songs = m.importReview!.songs
         #expect(m.existingPreset(for: songs[0])?.id == halo.id)
-        #expect(m.existingPreset(for: songs[1]) == nil && m.sameNameOtherKey(songs[1])?.id == halo.id)
+        #expect(m.existingPreset(for: songs[1]) == nil && m.sameNameOtherPreset(songs[1])?.id == halo.id)
         m.importReview!.target = .newSetlist
         m.applyImport()
         #expect(m.presets.count == 2 && m.presets[0].id == halo.id && m.presets[0].values["retuneSpeed"] == 7)
@@ -911,5 +911,234 @@ struct AppModelTests {
         #expect(AppModel.keyOptionIndex(7, in: custom) == nil)
         let scale = ParamDef.autoTuneDefaults.first { $0.id == "scale" }!
         #expect(AppModel.scaleOptionIndex(minor: true, in: scale) == 1 && AppModel.scaleOptionIndex(minor: false, in: scale) == 0)
+    }
+
+    // MARK: Artists
+
+    /// Library: Halo + Royals (LUNA), Halo + Zon (JASPER), Natural + Hard Tune (no artist).
+    private func artistModel() throws -> AppModel {
+        let m = try freshModel()
+        m.sidebarTab = .library
+        for (name, artist) in [("Halo", "LUNA"), ("Royals", "LUNA"), ("Halo", "JASPER"), ("Zon", "JASPER")] {
+            m.addPreset()
+            m.updateSelected { $0.name = name }
+            m.setArtist(artist, for: [m.libraryID!])
+        }
+        return m
+    }
+    private func id(_ m: AppModel, _ name: String, _ artist: String) -> UUID {
+        m.library.first { $0.name == name && $0.artist == artist }!.id
+    }
+
+    @Test("presets saved before artists existed load without one; an artist survives a relaunch")
+    func artistPersistence() throws {
+        let m = try freshModel()
+        m.saveNow()
+        let url = AppModel.dir.appendingPathComponent("presets.json")
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        json["presets"] = (json["presets"] as! [[String: Any]]).map { p in var p = p; p["artist"] = nil; return p }
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        let old = AppModel()
+        #expect(old.startupWarning == nil && old.library.count == 2 && old.library.allSatisfy { $0.artist.isEmpty })
+        old.setArtist("LUNA", for: [old.library[0].id])
+        #expect(relaunch(old).library.map(\.artist) == ["LUNA", ""])
+    }
+
+    @Test("All Presets is grouped per artist, those without one last; the filter and search narrow it")
+    func artistSectionsAndFilter() throws {
+        let m = try artistModel()
+        #expect(m.artists == ["JASPER", "LUNA"])
+        #expect(m.librarySections.map(\.artist) == ["JASPER", "LUNA", ""])
+        #expect(m.librarySections.map { $0.presets.map(\.name) } == [["Halo", "Zon"], ["Halo", "Royals"], ["Hard Tune", "Natural"]])
+        m.filterLibrary(.artist("LUNA"))
+        #expect(m.librarySections.map { $0.presets.map(\.name) } == [["Halo", "Royals"]])
+        #expect(m.libraryID == id(m, "Halo", "LUNA"), "the selection was hidden: first one shown")
+        m.filterLibrary(.unassigned)
+        #expect(m.librarySections.flatMap(\.presets).map(\.name) == ["Hard Tune", "Natural"])
+        m.filterLibrary(.all)
+        m.librarySearch = "jas"
+        #expect(m.librarySections.map(\.artist) == ["JASPER"], "search finds artists too")
+        #expect(m.librarySorted(matching: "ja").isEmpty, "…from 3 letters, so a key search stays a key search")
+    }
+
+    @Test("setting the artist of several presets; an existing artist keeps its spelling; blank removes it")
+    func setArtistForSeveral() throws {
+        let m = try artistModel()
+        let ids: Set<UUID> = [id(m, "Natural", ""), id(m, "Hard Tune", "")]
+        m.selectInLibrary(ids)
+        #expect(m.libraryIDs == ids && m.libraryID == nil && m.editingPreset == nil)
+        #expect(m.setArtist("  luna ", for: ids) == "LUNA")
+        #expect(m.artists == ["JASPER", "LUNA"] && m.library.filter { $0.artist == "LUNA" }.count == 4)
+        m.setArtist("", for: ids)
+        #expect(m.library.filter(\.artist.isEmpty).count == 2)
+        m.setArtist("Jasper", for: Set(m.library.filter { $0.artist == "JASPER" }.map(\.id)))
+        #expect(m.artists == ["Jasper", "LUNA"], "all of an artist's presets: the new spelling is used")
+    }
+
+    @Test("renaming an artist changes all its presets and the filter; into an existing name joins them")
+    func renameArtist() throws {
+        let m = try artistModel()
+        m.filterLibrary(.artist("LUNA"))
+        m.renameArtist("LUNA", to: "Luna B")
+        #expect(m.artists == ["JASPER", "Luna B"] && m.libraryArtist == .artist("Luna B"))
+        m.renameArtist("Luna B", to: "jasper")
+        #expect(m.artists == ["JASPER"] && m.libraryArtist == .artist("JASPER") && m.library.count == 6)
+        m.renameArtist("JASPER", to: "  ")
+        #expect(m.artists == ["JASPER"], "a blank name does nothing")
+    }
+
+    @Test("new presets get the artist of the filter or of the setlist")
+    func newPresetArtist() throws {
+        let m = try artistModel()
+        m.filterLibrary(.artist("JASPER"))
+        m.addPreset()
+        #expect(m.editingPreset?.artist == "JASPER")
+        m.createSetlist("Show", with: [id(m, "Halo", "LUNA")])
+        #expect(m.setlistArtist == "LUNA")
+        m.addPreset()
+        #expect(m.selectedPreset?.artist == "LUNA")
+        m.addToSetlist([id(m, "Zon", "JASPER")], after: nil)
+        #expect(m.setlistArtist == nil && m.setlistIsMixed)
+        m.createSetlist("luna")
+        #expect(m.setlistArtist == "LUNA", "an empty setlist named after an artist is theirs")
+    }
+
+    @Test("Add Presets shows the setlist's artist first, says how many are hidden, and creates for that artist")
+    func pickerArtist() throws {
+        let m = try artistModel()
+        m.createSetlist("LUNA")
+        m.openPicker()
+        #expect(m.picker?.artist == .artist("LUNA"))
+        m.picker?.search = "halo"
+        #expect(m.pickerMatches.map(\.artist) == ["LUNA"] && m.pickerHiddenMatches == 1)
+        m.pickerSubmit()
+        m.picker?.search = "Zon"
+        m.pickerSubmit()                                          // JASPER's Zon isn't LUNA's
+        #expect(m.presets.map(\.name) == ["Halo", "Zon"] && m.presets.allSatisfy { $0.artist == "LUNA" })
+    }
+
+    @Test("deleting several presets: gone everywhere, and the one that took their place is selected")
+    func deleteSeveral() throws {
+        let m = try artistModel()
+        m.createSetlist("Mix", with: m.library.map(\.id))
+        m.sidebarTab = .library
+        m.selectInLibrary([id(m, "Zon", "JASPER"), id(m, "Halo", "LUNA")])
+        m.deleteSelected()
+        #expect(m.library.count == 4 && m.presets.count == 4)
+        #expect(m.libraryID == id(m, "Royals", "LUNA"))
+        m.filterLibrary(.artist("LUNA"))
+        m.deleteSelected()
+        #expect(m.libraryArtist == .all && m.libraryID != nil, "last LUNA preset gone: the filter clears")
+    }
+
+    @Test("song-list import: the artist goes on new presets, and another artist's song isn't reused")
+    func importArtist() async throws {
+        let m = try artistModel()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Festival luna 2026.txt")
+        try Data("Halo - C\nZon - C\n".utf8).write(to: url)
+        m.createSetlist("Festival", with: [id(m, "Halo", "JASPER")])
+        await m.beginImport(url)
+        #expect(m.importReview?.artist == "LUNA", "an artist you have, named in the file name")
+        #expect(m.importReview?.songs.map(\.include) == [true, true], "the Halo in the setlist is JASPER's")
+        m.updateImport(artist: "jasper")
+        #expect(m.importReview?.artist == "JASPER" && m.importReview?.songs.map(\.include) == [false, true])
+        m.updateImport(artist: "LUNA")
+        #expect(m.importReview?.songs.map(\.include) == [true, true])
+        m.applyImport()
+        #expect(m.presets.map { "\($0.name) \($0.artist)" } == ["Halo JASPER", "Halo LUNA", "Zon LUNA"])
+        #expect(m.library.count == 7, "LUNA's Halo is reused, only a Zon for LUNA is new")
+    }
+
+    // MARK: Export files
+
+    private var exportURL: URL { FileManager.default.temporaryDirectory.appendingPathComponent("ATPresetsTests export.atpresets") }
+
+    @Test("export everything, import on a new Mac: same presets, artists and setlists; a second time adds nothing")
+    func exportEverything() async throws {
+        let m = try artistModel()
+        m.createSetlist("LUNA Show", with: [id(m, "Royals", "LUNA"), id(m, "Halo", "LUNA")])
+        try m.export(.everything, to: exportURL)
+        let library = m.library, setlists = m.setlistOrder
+
+        let new = try freshModel(empty: true)
+        await new.beginImport(exportURL)
+        #expect(new.importError == nil && new.pendingImport == nil && new.importReview == nil)
+        #expect(Set(new.library) == Set(library) && new.setlistOrder == setlists)
+        #expect(new.currentSetlist != nil && new.selectedPreset != nil)
+        #expect(new.importSummary == "Added 6 presets and 2 setlists.")
+        await new.beginImport(exportURL)
+        #expect(new.library.count == 6 && new.setlistOrder == setlists && new.importSummary?.hasPrefix("Nothing new") == true)
+        #expect(relaunch(new).setlistOrder == setlists, "saved")
+    }
+
+    @Test("exporting a setlist takes only its songs, in order; exporting an artist takes no setlists")
+    func exportScopes() throws {
+        let m = try artistModel()
+        let ids = [id(m, "Royals", "LUNA"), id(m, "Halo", "LUNA")]
+        m.createSetlist("LUNA Show", with: ids)
+        let one = m.exportFile(.setlist("LUNA Show"))
+        #expect(one.presets.map(\.id) == ids && one.setlists == [.init(name: "LUNA Show", presetIDs: ids)])
+        let some = m.exportFile(.presets(Set(ids)))
+        #expect(Set(some.presets.map(\.id)) == Set(ids) && some.setlists.isEmpty)
+    }
+
+    @Test("a preset that was changed since: asked first; Keep Both keeps yours, once; Replace takes the file's after a backup")
+    func importConflict() async throws {
+        let m = try freshModel()
+        try m.export(.everything, to: exportURL)
+        let natural = m.library[0].id
+        m.updateSelected { $0.notes = "changed here" }
+        await m.beginImport(exportURL)
+        var pending = try #require(m.pendingImport)
+        #expect(pending.presetConflicts == 1 && m.library.count == 2 && m.importSummary == nil, "nothing happens before the choice")
+
+        m.finishImport(pending, .keepBoth)
+        #expect(m.library.count == 3 && m.preset(natural)?.notes == "changed here")
+        #expect(m.savedSetlists == ["My Setlist", "My Setlist 2"], "yours, and the file's with its own version")
+        await m.beginImport(exportURL)
+        #expect(m.pendingImport == nil && m.library.count == 3 && m.savedSetlists.count == 2, "no third copy")
+
+        let again = try freshModel()
+        try again.export(.everything, to: exportURL)
+        let id = again.library[0].id
+        again.updateSelected { $0.notes = "changed here" }
+        await again.beginImport(exportURL)
+        pending = try #require(again.pendingImport)
+        again.finishImport(pending, .replace)
+        #expect(again.library.count == 2 && again.preset(id)?.notes == "Transparent correction for ballads.")
+        let backups = try FileManager.default.contentsOfDirectory(atPath: AppModel.dir.appendingPathComponent("Backups").path)
+        let kept = AppModel.dir.appendingPathComponent("Backups/\(backups.first { $0.hasPrefix("Before import") } ?? "?")/presets.json")
+        #expect(try String(contentsOf: kept, encoding: .utf8).contains("changed here"))
+    }
+
+    @Test("importing an export in SHOW mode sends nothing and keeps the setlist and song on stage")
+    func importExportInShow() async throws {
+        let m = try artistModel()
+        m.createSetlist("Other", with: [id(m, "Zon", "JASPER")])
+        try m.export(.setlist("Other"), to: exportURL)
+        let show = try freshModel()
+        let out = connect(show)
+        show.setMode(.show)
+        let song = show.selectedID
+        await show.beginImport(exportURL)
+        #expect(show.savedSetlists == ["My Setlist", "Other"] && show.library.count == 3)
+        #expect(show.currentSetlist == "My Setlist" && show.selectedID == song && out.sent.isEmpty)
+    }
+
+    @Test("damaged, foreign and newer files give a clear error and change nothing; wild numbers are limited")
+    func badExportFiles() async throws {
+        let m = try freshModel()
+        for (text, message) in [("{ broken", "isn't an ATPresets export"), ("{\"presets\": []}", "isn't an ATPresets export"),
+                                ("{\"app\": \"ATPresets\", \"format\": 99}", "newer version")] {
+            try Data(text.utf8).write(to: exportURL)
+            await m.beginImport(exportURL)
+            #expect(m.importError?.contains(message) == true, "\(text)")
+            m.importError = nil
+        }
+        #expect(m.library.count == 2)
+        var wild = Preset(name: "Wild", values: ["key": 1e300]); wild.programChange = 4000
+        let file = try PresetExportFile.decode(PresetExportFile(presets: [wild, wild], setlists: [.init(name: "S", presetIDs: [UUID()])]).encoded())
+        #expect(file.presets.count == 1 && file.presets[0].programChange == 127)
+        _ = file.presets[0].keyName(m.config.params)             // would crash on 1e300
     }
 }

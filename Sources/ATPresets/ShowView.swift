@@ -7,7 +7,7 @@ struct ShowView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ShowWarningBanner()
+            ShowWarningBanner().layoutPriority(1)   // never squeezed
             stage
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -31,12 +31,14 @@ struct ShowView: View {
                     AutoTuneWindowButton(alignment: .trailing)
                         .frame(maxWidth: 260, alignment: .trailing)
                 }
+                .layoutPriority(2)   // the song name keeps its room; tiles and notes shrink to their minimum first
 
                 HStack(spacing: 16) {
                     ShowBypassTile()
                     ShowTile(caption: "KEY", value: p.keyName(model.config.params), tint: .accentColor)
                 }
-                .frame(height: 150)
+                .frame(minHeight: 112, maxHeight: 150)
+                .layoutPriority(1)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("NOTES").font(.headline).foregroundStyle(.secondary)
@@ -53,6 +55,7 @@ struct ShowView: View {
                         .padding(16)
                     }
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.08)))
+                    .frame(minHeight: 84)   // two lines at least
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -61,15 +64,17 @@ struct ShowView: View {
         } else {
             ContentUnavailableView(model.currentSetlist == nil ? "No setlist" : model.presets.isEmpty ? "Setlist is empty" : "No song selected",
                                    systemImage: "music.mic",
-                                   description: Text(model.currentSetlist == nil ? "Create or open a setlist in PRESET mode (⌘1)."
-                                                     : "Add songs with Add (⇧⌘A) — nothing is sent until you select one."))
+                                   description: Text(model.currentSetlist == nil ? "Create or open one on the left."
+                                                     : model.presets.isEmpty ? "Add songs with Add (⇧⌘A) — nothing is sent until you select one."
+                                                     : "Select a song to send it."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
     private var positionText: String {
         guard let i = model.selectedIndex else { return "" }
-        return "SONG \(i + 1) / \(model.presets.count)"
+        let artist = model.selectedPreset?.artist ?? ""
+        return "SONG \(i + 1) / \(model.presets.count)" + (artist.isEmpty ? "" : "  ·  \(artist)")
     }
 }
 
@@ -123,9 +128,9 @@ private struct ShowTile: View {
                 .foregroundStyle(tint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.4)
-            if let detail {
-                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
+                .frame(maxHeight: .infinity)
+            // Always there, so the captions and values of the tiles are on the same lines.
+            Text(detail ?? " ").font(.callout).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

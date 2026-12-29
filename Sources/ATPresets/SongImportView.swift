@@ -32,18 +32,6 @@ struct SongImportView: View {
         }
     }
 
-    /// Songs already in the current setlist are unticked while importing into it (and ticked again
-    /// when importing somewhere else).
-    private func setTarget(_ t: ImportTarget) {
-        guard var imp = model.importReview, imp.target != t else { return }
-        let wasCurrent = imp.target == .currentSetlist
-        imp.target = t
-        for i in imp.songs.indices where model.isInSetlist(imp.songs[i].name) {
-            if t == .currentSetlist { imp.songs[i].include = false } else if wasCurrent { imp.songs[i].include = true }
-        }
-        model.importReview = imp
-    }
-
     private var allIncluded: Binding<Bool> {
         Binding(get: { model.importReview?.songs.allSatisfy(\.include) ?? false },
                 set: { on in
@@ -56,7 +44,7 @@ struct SongImportView: View {
         let keyed = imp.songs.filter { $0.key != nil }.count
         return VStack(alignment: .leading, spacing: 4) {
             Text("Import songs from “\(imp.fileName)”").font(.title3.weight(.semibold))
-            Text("\(imp.songs.count) lines found, \(keyed) with a key. Untick anything that isn't a song, and fix names or keys before importing. Songs you already have a preset for (same name and key) use that preset.")
+            Text("\(imp.songs.count) lines found, \(keyed) with a key. Untick anything that isn't a song, and fix names or keys before importing. Songs you already have a preset for (same name, artist and key) use that preset.")
                 .foregroundStyle(.secondary)
             if imp.usedOCR {
                 Label("Read with text recognition (photo or scan) — please double-check the names and keys.",
@@ -69,16 +57,24 @@ struct SongImportView: View {
 
     private func footer(_ imp: SongImport) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Artist")
+                ArtistField(value: imp.artist, artists: model.artists, placeholder: "Whose songs are these? (optional)",
+                            resetKey: imp.id,
+                            onCommit: { model.updateImport(artist: $0); return model.importReview?.artist ?? "" })
+                    .frame(width: 280)
+                Text("Set for every new preset").font(.caption).foregroundStyle(.secondary)
+            }
             HStack(spacing: 18) {
                 Picker("Import into", selection: Binding(get: { model.importReview?.target ?? .newSetlist },
-                                                         set: { setTarget($0) })) {
+                                                         set: { model.updateImport(target: $0) })) {
                     if let name = model.currentSetlist {
                         Text("“\(name)” (add at the end)").tag(ImportTarget.currentSetlist)
                     }
                     Text("New setlist “\(model.importSetlistName(imp.fileName))”").tag(ImportTarget.newSetlist)
                     Text("All Presets only").tag(ImportTarget.libraryOnly)
                 }
-                .fixedSize()
+                .frame(maxWidth: 400, alignment: .leading)   // a long setlist name is cut off in the menu, not at the sheet's edge
                 Picker("Other settings from", selection: Binding(get: { model.importReview?.templateID },
                                                                  set: { model.importReview?.templateID = $0 })) {
                     Text("Defaults").tag(UUID?.none)
@@ -130,12 +126,14 @@ private struct SongImportRow: View {
                                                          set: { model.importReview!.songs[i].name = Preset.clampName($0) }))
                         .textFieldStyle(.roundedBorder)
                     HStack(spacing: 6) {
-                        if model.importReview?.target == .currentSetlist, model.isInSetlist(song.name) {
+                        if model.importReview?.target == .currentSetlist, model.isInSetlist(song.name, artist: model.importReview?.artist ?? "") {
                             Text("already in this setlist").font(.caption2).foregroundStyle(.orange)
                         } else if model.existingPreset(for: song) != nil {
                             Text("uses your existing preset").font(.caption2).foregroundStyle(Color.accentColor)
-                        } else if let other = model.sameNameOtherKey(song) {
-                            Text("new preset — your “\(other.name)” is in \(other.keyName(model.config.params))")
+                        } else if let other = model.sameNameOtherPreset(song) {
+                            Text(Preset.sameArtist(other.artist, model.importReview?.artist ?? "")
+                                 ? "new preset — your “\(other.name)” is in \(other.keyName(model.config.params))"
+                                 : "new preset — your “\(other.name)” \(other.artist.isEmpty ? "has no artist" : "is by \(other.artist)")")
                                 .font(.caption2).foregroundStyle(.orange)
                         }
                         Text(song.line).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.tail)

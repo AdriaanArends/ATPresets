@@ -11,6 +11,7 @@ struct PresetPicker: Identifiable {
     /// New songs go after this one; it moves to each song added, so they keep the picking order.
     var insertAfter: UUID?
     var search = ""
+    var artist: ArtistFilter = .all
     /// Row chosen with ↑ / ↓ (Return adds it).
     var highlighted: UUID?
     var added = 0
@@ -35,8 +36,15 @@ final class AppModel {
     private(set) var setlistOrder: [String: [UUID]] = [:]
     /// The current song of the current setlist (what SHOW mode, next/previous and the remote use).
     private(set) var selectedID: UUID?
-    /// The preset selected in the All Presets tab.
-    private(set) var libraryID: UUID?
+    /// The presets selected in the All Presets tab (several with ⌘-click / ⇧-click).
+    private(set) var libraryIDs: Set<UUID> = []
+    /// The one selected preset (nil when none or several are).
+    private(set) var libraryID: UUID? {
+        get { libraryIDs.count == 1 ? libraryIDs.first : nil }
+        set { libraryIDs = newValue.map { [$0] } ?? [] }
+    }
+    /// The artist filter of the All Presets tab.
+    private(set) var libraryArtist: ArtistFilter = .all
     /// Which list the sidebar shows in PRESET mode (SHOW mode always shows the setlist).
     var sidebarTab: SidebarTab = .setlist
     var librarySearch = ""
@@ -127,11 +135,11 @@ final class AppModel {
     func setlists(containing id: UUID) -> [String] { savedSetlists.filter { setlistOrder[$0]?.contains(id) == true } }
 
     /// The library, alphabetically, filtered by name or key ("halo", "A minor", "Am").
-    func librarySorted(matching query: String = "") -> [Preset] {
+    func librarySorted(matching query: String = "", artist: ArtistFilter = .all) -> [Preset] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let params = config.params
         return library
-            .filter { q.isEmpty || Self.matches($0, q, params) }
+            .filter { artist.includes($0) && (q.isEmpty || Self.matches($0, q, params)) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -140,11 +148,88 @@ final class AppModel {
     static func matches(_ p: Preset, _ query: String, _ params: [ParamDef]) -> Bool {
         let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
         if p.name.range(of: query, options: opts) != nil { return true }
+        // An artist from the start of a word, 3+ letters: "Am" should find a key, not everything by Amira.
+        if query.count >= 3, (" " + p.artist).range(of: " " + query, options: opts) != nil { return true }
         let key = p.keyName(params)                                 // "A Minor"
         guard key != "—", let first = query.uppercased().first, "ABCDEFG".contains(first) else { return false }
         if query.count >= 3, key.range(of: query, options: opts.union(.anchored)) != nil { return true }
         return p.shortKeyName(params).compare(query, options: opts) == .orderedSame
     }
+
+    // MARK: Artists
+
+    /// Every artist that has presets, alphabetically.
+    var artists: [String] { Self.artists(in: library) }
+
+    private static func artists(in presets: [Preset]) -> [String] {
+        var seen = Set<String>()
+        return presets.map(\.artist).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// What All Presets lists: per artist (those without one last), filtered by artist and search text.
+    var librarySections: [(artist: String, presets: [Preset])] {
+        let shown = librarySorted(matching: librarySearch, artist: libraryArtist)
+        return (Self.artists(in: shown) + [""]).map { a in (a, shown.filter { Preset.sameArtist($0.artist, a) }) }
+            .filter { !$0.1.isEmpty }
+    }
+    private var libraryShownIDs: [UUID] { librarySections.flatMap { $0.presets.map(\.id) } }
+
+    /// The selected presets, in the order they're listed.
+    var librarySelection: [UUID] {
+        let shown = libraryShownIDs.filter(libraryIDs.contains)
+        return shown + librarySorted().map(\.id).filter { libraryIDs.contains($0) && !shown.contains($0) }
+    }
+
+    /// Filters All Presets. If that hides the selection, the first preset shown is selected.
+    func filterLibrary(_ f: ArtistFilter) {
+        libraryArtist = f
+        let shown = libraryShownIDs
+        if libraryIDs.isDisjoint(with: shown) { libraryID = shown.first }
+    }
+
+    /// A filter on an artist who has no presets (any more) would show an empty list: back to all.
+    private func dropEmptyArtistFilter() {
+        if libraryArtist != .all, !library.contains(where: libraryArtist.includes) { libraryArtist = .all }
+    }
+
+    /// Whose setlist the current one is: the artist all its songs share, or, while it's empty, the
+    /// artist it is named after. nil for a mixed setlist.
+    var setlistArtist: String? {
+        let songs = presets
+        guard let first = songs.first else {
+            return currentSetlist.flatMap { name in artists.first { Preset.sameArtist($0, name) } }
+        }
+        return !first.artist.isEmpty && songs.allSatisfy { Preset.sameArtist($0.artist, first.artist) } ? first.artist : nil
+    }
+    /// The current setlist has songs of more than one artist (then the lists show whose each song is).
+    var setlistIsMixed: Bool { Set(presets.map { $0.artist.lowercased() }).count > 1 }
+
+    /// Sets the artist of presets ("" = none). An artist that exists keeps its spelling: "luna" → "LUNA".
+    /// Returns the name used.
+    @discardableResult
+    func setArtist(_ raw: String, for ids: Set<UUID>) -> String {
+        let typed = Preset.cleanArtist(raw)
+        let name = Self.artists(in: library.filter { !ids.contains($0.id) }).first { Preset.sameArtist($0, typed) } ?? typed
+        var n = 0
+        for i in library.indices where ids.contains(library[i].id) && library[i].artist != name {
+            library[i].artist = name; n += 1
+        }
+        guard n > 0 else { return name }
+        dropEmptyArtistFilter()
+        append(.sys, "\(name.isEmpty ? "Artist removed" : "Artist “\(name)” set") for \(n) preset\(n == 1 ? "" : "s")")
+        scheduleSave()
+        return name
+    }
+
+    /// Renames an artist everywhere (into an existing name = the two become one).
+    func renameArtist(_ old: String, to raw: String) {
+        guard !old.isEmpty, !Preset.cleanArtist(raw).isEmpty else { return }
+        let filtered = libraryArtist.artistName.map { Preset.sameArtist($0, old) } ?? false
+        let name = setArtist(raw, for: Set(library.filter { Preset.sameArtist($0.artist, old) }.map(\.id)))
+        if filtered { libraryArtist = .artist(name) }
+    }
+
     /// The IAC source that carries our own output back (same bus as the output). Never used as input.
     func isOutputBus(_ s: MIDIEndpointInfo) -> Bool {
         guard s.isIAC, let out = output else { return false }
@@ -308,8 +393,15 @@ final class AppModel {
 
     /// Selects a preset in the All Presets tab (for editing; never sends anything).
     func selectInLibrary(_ id: UUID?) {
-        guard let id, library.contains(where: { $0.id == id }) else { return }
+        guard let id, let p = preset(id) else { return }
         libraryID = id
+        if !libraryArtist.includes(p) { libraryArtist = .all }
+    }
+
+    /// The list's own selection (one or several). Clicking empty space doesn't deselect.
+    func selectInLibrary(_ ids: Set<UUID>) {
+        let known = ids.filter { preset($0) != nil }
+        if !known.isEmpty { libraryIDs = known }
     }
 
     func next() {
@@ -355,7 +447,9 @@ final class AppModel {
     /// New preset. Not in SHOW mode: it would go into the show and be recalled live.
     func addPreset() {
         guard !isLive else { return }
-        place(Preset.fromDefaults("Preset \(library.count + 1)", params: config.params), libraryAfter: nil)
+        var p = Preset.fromDefaults("Preset \(library.count + 1)", params: config.params)
+        p.artist = (editingLibrary ? libraryArtist.artistName : setlistArtist) ?? ""
+        place(p, libraryAfter: nil)
     }
 
     /// Copies the preset being edited (with " copy" added to its name).
@@ -370,7 +464,7 @@ final class AppModel {
     /// The − button: removes the current song from the setlist (Setlist tab) or deletes the selected
     /// preset everywhere (All Presets tab — the UI asks first when it's used in a setlist).
     func deleteSelected() {
-        if editingLibrary { deletePreset(libraryID) } else { removeFromSetlist(selectedID) }
+        if editingLibrary { deletePresets(libraryIDs) } else { removeFromSetlist(selectedID) }
     }
 
     /// Takes a song out of the current setlist. The preset itself stays in All Presets.
@@ -390,28 +484,32 @@ final class AppModel {
     }
 
     /// Deletes a preset from the library and from every setlist it's in.
-    func deletePreset(_ id: UUID?) {
-        guard let id, let li = library.firstIndex(where: { $0.id == id }) else { return }
-        let name = library[li].name
-        let wasCurrentSong = selectedID == id
-        let songIndex = selectedIndex
-        for (setlist, ids) in setlistOrder where ids.contains(id) {
-            setlistOrder[setlist] = ids.filter { $0 != id }
+    func deletePreset(_ id: UUID?) { if let id { deletePresets([id]) } }
+
+    func deletePresets(_ ids: Set<UUID>) {
+        let gone = library.filter { ids.contains($0.id) }
+        guard !gone.isEmpty else { return }
+        let listIndex = libraryShownIDs.firstIndex(where: ids.contains) ?? 0
+        let wasCurrentSong = selectedID.map(ids.contains) ?? false
+        let songIndex = setlistIDs.prefix(selectedIndex ?? 0).filter { !ids.contains($0) }.count
+        for (setlist, order) in setlistOrder where order.contains(where: ids.contains) {
+            setlistOrder[setlist] = order.filter { !ids.contains($0) }
             markDirty(setlist)
         }
-        library.remove(at: li)
-        if libraryID == id {
-            let sorted = librarySorted(matching: librarySearch)
-            // The preset that took its place in the alphabetical list (the new last one if it was last).
-            let next = sorted.firstIndex { $0.name.localizedStandardCompare(name) != .orderedAscending } ?? sorted.count - 1
-            libraryID = sorted.isEmpty ? nil : sorted[next].id
+        library.removeAll { ids.contains($0.id) }
+        dropEmptyArtistFilter()
+        libraryIDs.subtract(ids)
+        if libraryIDs.isEmpty {
+            // The preset that took its place in the list (the new last one if it was last).
+            let shown = libraryShownIDs
+            libraryID = shown.isEmpty ? nil : shown[min(listIndex, shown.count - 1)]
         }
         if wasCurrentSong {
             selectedID = nil
-            let ids = setlistIDs
-            if !ids.isEmpty, let i = songIndex { select(ids[min(i, ids.count - 1)]) }
+            let songs = setlistIDs
+            if !songs.isEmpty { select(songs[min(songIndex, songs.count - 1)]) }
         }
-        append(.sys, "Deleted preset “\(name)”")
+        append(.sys, gone.count == 1 ? "Deleted preset “\(gone[0].name)”" : "Deleted \(gone.count) presets")
         scheduleSave()
     }
 
@@ -942,9 +1040,7 @@ final class AppModel {
         if !dirtySetlists.isEmpty { scheduleSave() }
     }
 
-    private static func sanitized(_ p: Preset) -> Preset {
-        var p = p; p.name = Preset.clampName(p.name); p.notes = Preset.clampNotes(p.notes); return p
-    }
+    private static func sanitized(_ p: Preset) -> Preset { p.limited() }
 
     /// A hand-edited presets.json could list an id twice; give the later ones new ids.
     private func dedupedIDs(_ presets: [Preset]) -> [Preset] {
@@ -1128,11 +1224,15 @@ final class AppModel {
     /// current song (at the end if there is none), each after the previous one.
     func openPicker() {
         guard currentSetlist != nil else { return }
-        picker = PresetPicker(insertAfter: selectedID)
+        picker = PresetPicker(insertAfter: selectedID, artist: setlistArtist.map { .artist($0) } ?? .all)
     }
 
     /// What the sheet lists for its search text.
-    var pickerMatches: [Preset] { librarySorted(matching: picker?.search ?? "") }
+    var pickerMatches: [Preset] { librarySorted(matching: picker?.search ?? "", artist: picker?.artist ?? .all) }
+    /// How many more there'd be without its artist filter.
+    var pickerHiddenMatches: Int {
+        picker?.artist == .all ? 0 : librarySorted(matching: picker?.search ?? "").count - pickerMatches.count
+    }
 
     /// Adds one preset from the sheet (keeps the order in which they were picked).
     func pickerAdd(_ id: UUID) {
@@ -1166,7 +1266,8 @@ final class AppModel {
     /// Creates a preset named after the search text (default settings) and adds it.
     func pickerCreate() {
         guard let pk = picker, let name = Optional(Preset.clampName(pk.search.trimmingCharacters(in: .whitespaces))), !name.isEmpty else { return }
-        let p = Preset.fromDefaults(name, params: config.params)
+        var p = Preset.fromDefaults(name, params: config.params)
+        p.artist = pk.artist.artistName ?? ""
         library.append(p)
         pickerAdd(p.id)
         picker?.search = ""
@@ -1191,6 +1292,7 @@ final class AppModel {
     /// Nothing changes until the import is confirmed with `applyImport()`.
     func beginImport(_ url: URL) async {
         guard !importBusy else { return }
+        if url.pathExtension.lowercased() == PresetExportFile.fileExtension { importExportFile(url); return }
         importBusy = true
         defer { importBusy = false }
         let accessing = url.startAccessingSecurityScopedResource()
@@ -1204,10 +1306,9 @@ final class AppModel {
             }
             var review = SongImport(fileName: url.lastPathComponent, songs: songs, usedOCR: read.usedOCR,
                                     target: presets.isEmpty ? .newSetlist : .currentSetlist, templateID: nil)
+            review.artist = importArtist(fileName: url.deletingPathExtension().lastPathComponent, target: review.target)
             // Importing the same list twice shouldn't double every song: start those unticked.
-            if review.target == .currentSetlist {
-                for i in review.songs.indices where isInSetlist(review.songs[i].name) { review.songs[i].include = false }
-            }
+            for i in review.songs.indices where isAlreadyIn(review, i) { review.songs[i].include = false }
             importReview = review
             append(.sys, "Read \(songs.count) lines from “\(url.lastPathComponent)”\(read.usedOCR ? " (text recognition)" : "")")
         } catch {
@@ -1217,23 +1318,63 @@ final class AppModel {
 
     func cancelImport() { importReview = nil }
 
+    /// A first guess at whose songs a file has: an artist you already have named in the file name
+    /// ("LUNA festival.pdf"), or else the artist of the setlist the songs go into.
+    private func importArtist(fileName: String, target: ImportTarget) -> String {
+        func words(_ s: String) -> String {
+            " " + s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ") + " "
+        }
+        let named = artists.filter { words($0) != "  " && words(fileName).contains(words($0)) }.max { $0.count < $1.count }
+        return named ?? (target == .currentSetlist ? setlistArtist : nil) ?? ""
+    }
+
+    /// Song `i` of a review is already in the setlist it would go into.
+    private func isAlreadyIn(_ r: SongImport, _ i: Int) -> Bool {
+        r.target == .currentSetlist && isInSetlist(r.songs[i].name, artist: r.artist)
+    }
+
+    /// Changes where the reviewed songs go or whose they are. Songs that thereby turn out to be in the
+    /// setlist already are unticked, and ticked again when they no longer are.
+    func updateImport(target: ImportTarget? = nil, artist: String? = nil) {
+        guard let old = importReview else { return }
+        var new = old
+        if let target { new.target = target }
+        if let artist {
+            let typed = Preset.cleanArtist(artist)
+            new.artist = artists.first { Preset.sameArtist($0, typed) } ?? typed
+        }
+        for i in new.songs.indices {
+            let was = isAlreadyIn(old, i), now = isAlreadyIn(new, i)
+            if was != now { new.songs[i].include = !now }
+        }
+        importReview = new
+    }
+
     private static func normalized(_ name: String) -> String { name.trimmingCharacters(in: .whitespaces).lowercased() }
 
-    /// A preset with this name (ignoring case and surrounding spaces) is already in the current setlist.
-    func isInSetlist(_ name: String) -> Bool {
+    /// A preset with this name (ignoring case and surrounding spaces) is already in the current setlist,
+    /// and isn't known to be another artist's.
+    func isInSetlist(_ name: String, artist: String = "") -> Bool {
         let n = Self.normalized(name)
-        return !n.isEmpty && presets.contains { Self.normalized($0.name) == n }
+        return !n.isEmpty && presets.contains {
+            Self.normalized($0.name) == n && (artist.isEmpty || $0.artist.isEmpty || Preset.sameArtist($0.artist, artist))
+        }
     }
 
-    /// The existing preset an imported song will use instead of creating a new one: same name, and
-    /// the same key (or no key in the file). nil = a new preset is made.
-    func existingPreset(for song: ImportedSong) -> Preset? {
-        sameName(song).first { p in song.key.map { keyMatches(p, $0) } ?? true }
+    /// The existing preset an imported song will use instead of creating a new one: same name, same
+    /// artist, and the same key (or no key in the file). nil = a new preset is made.
+    func existingPreset(for song: ImportedSong, artist: String? = nil) -> Preset? {
+        let artist = artist ?? importReview?.artist ?? ""
+        return sameName(song).first { p in
+            Preset.sameArtist(p.artist, artist) && (song.key.map { keyMatches(p, $0) } ?? true)
+        }
     }
 
-    /// A preset with the song's name but another key (a new preset is made; shown as a hint).
-    func sameNameOtherKey(_ song: ImportedSong) -> Preset? {
-        existingPreset(for: song) == nil ? sameName(song).first : nil
+    /// A preset with the song's name but another key or artist (a new preset is made; shown as a hint).
+    func sameNameOtherPreset(_ song: ImportedSong) -> Preset? {
+        guard existingPreset(for: song) == nil else { return nil }
+        let all = sameName(song), artist = importReview?.artist ?? ""
+        return all.first { Preset.sameArtist($0.artist, artist) } ?? all.first
     }
 
     private func sameName(_ song: ImportedSong) -> [Preset] {
@@ -1259,8 +1400,8 @@ final class AppModel {
         return def.options.firstIndex { $0.lowercased() == want } ?? def.options.firstIndex { $0.lowercased().contains(want) }
     }
 
-    /// The preset an imported song becomes: the template's (or default) settings, its name, its key.
-    func presetForImport(_ song: ImportedSong, template: Preset?) -> Preset {
+    /// The preset an imported song becomes: the template's (or default) settings, its name, artist, key.
+    func presetForImport(_ song: ImportedSong, template: Preset?, artist: String = "") -> Preset {
         var p: Preset
         if let template {
             p = template
@@ -1269,6 +1410,7 @@ final class AppModel {
             p = Preset.fromDefaults("", params: config.params)
         }
         p.name = Preset.clampName(song.name.trimmingCharacters(in: .whitespaces))
+        p.artist = artist
         if let k = song.key {
             if let def = config.params.first(where: { $0.id == "key" }), let i = Self.keyOptionIndex(k.pitchClass, in: def) {
                 p.values[def.id] = Double(i)
@@ -1293,10 +1435,10 @@ final class AppModel {
         guard !songs.isEmpty else { return 0 }
         var ids: [UUID] = [], created = 0
         for song in songs {
-            if let existing = existingPreset(for: song) {
+            if let existing = existingPreset(for: song, artist: imp.artist) {
                 ids.append(existing.id)
             } else {
-                let p = presetForImport(song, template: template)
+                let p = presetForImport(song, template: template, artist: imp.artist)
                 library.append(p); ids.append(p.id); created += 1
             }
         }
@@ -1313,7 +1455,7 @@ final class AppModel {
             createSetlist(importSetlistName(imp.fileName), with: unique)
             placed = setlistIDs.count
         case .libraryOnly:
-            if !isLive { sidebarTab = .library; libraryID = unique.first }
+            if !isLive { sidebarTab = .library; selectInLibrary(unique.first) }
             placed = unique.count
         }
         let where_ = target == .libraryOnly ? "All Presets" : "“\(setlistTitle)”"
@@ -1322,6 +1464,104 @@ final class AppModel {
                + (skipped > 0 ? "; \(skipped) skipped (already in the setlist or listed twice)" : ""))
         scheduleSave()
         return placed
+    }
+
+    // MARK: - Export files (.atpresets)
+
+    enum ExportScope { case everything, setlist(String), presets(Set<UUID>) }
+
+    /// Set when an export file has presets or setlists that are here in another version: the user
+    /// chooses, then `finishImport` runs.
+    var pendingImport: PendingPresetImport?
+    /// What an import of an export file did, shown once.
+    var importSummary: String?
+
+    func exportFile(_ scope: ExportScope) -> PresetExportFile {
+        switch scope {
+        case .everything:
+            return PresetExportFile(presets: librarySorted(),
+                                    setlists: savedSetlists.map { .init(name: $0, presetIDs: setlistOrder[$0] ?? []) })
+        case .setlist(let name):
+            let ids = setlistOrder[name] ?? []
+            return PresetExportFile(presets: ids.compactMap { preset($0) }, setlists: [.init(name: name, presetIDs: ids)])
+        case .presets(let ids):
+            return PresetExportFile(presets: librarySorted().filter { ids.contains($0.id) })
+        }
+    }
+
+    func export(_ scope: ExportScope, to url: URL) throws {
+        let file = exportFile(scope)
+        try file.encoded().write(to: url, options: .atomic)
+        append(.sys, "Exported \(Self.counts(file.presets.count, file.setlists.count)) to “\(url.lastPathComponent)”")
+    }
+
+    private static func counts(_ presets: Int, _ setlists: Int) -> String {
+        "\(presets) preset\(presets == 1 ? "" : "s")" + (setlists > 0 ? " and \(setlists) setlist\(setlists == 1 ? "" : "s")" : "")
+    }
+
+    /// Imports a file made with Export. When something in it is here in another version, asks first
+    /// (`pendingImport`); otherwise it only adds.
+    private func importExportFile(_ url: URL) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let file = try PresetExportFile.decode(Data(contentsOf: url))
+            let r = merge(file, .keepBoth)
+            if r.hasConflicts {
+                pendingImport = PendingPresetImport(fileName: url.lastPathComponent, file: file,
+                                                    presetConflicts: r.presetConflicts, setlistConflicts: r.setlistConflicts)
+            } else {
+                apply(r, from: url.lastPathComponent)
+            }
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
+    private func merge(_ file: PresetExportFile, _ mode: PresetImportMerge.Mode) -> PresetImportMerge.Result {
+        PresetImportMerge.merge(file, library: library, setlists: setlistOrder, takenNames: takenSetlistNames, mode: mode)
+    }
+
+    /// Carries out a pending import the way the user chose.
+    func finishImport(_ pending: PendingPresetImport, _ mode: PresetImportMerge.Mode) {
+        pendingImport = nil
+        if mode == .replace {
+            saveNow()
+            guard backUp(as: "Before import") else {
+                importError = "Nothing was imported: your presets could not be backed up first."
+                return
+            }
+        }
+        apply(merge(pending.file, mode), from: pending.fileName)
+    }
+
+    /// Never sends MIDI, and leaves the song on stage alone in SHOW mode.
+    private func apply(_ r: PresetImportMerge.Result, from fileName: String) {
+        library = r.library
+        for s in r.setlists { setlistOrder[s.name] = s.ids; markDirty(s.name) }
+        dropEmptyArtistFilter()
+        if !isLive {
+            if r.setlists.count == 1 || (currentSetlist == nil && !r.setlists.isEmpty) {
+                switchTo(r.setlists[0].name)
+            } else if r.setlists.isEmpty {
+                sidebarTab = .library
+            }
+        }
+        if selectedIndex == nil { restoreSelection() }        // the current setlist was replaced
+        if libraryIDs.isEmpty { libraryID = libraryShownIDs.first }
+        let newSetlists = r.setlists.count - r.replacedSetlists
+        var parts: [String] = []
+        if r.added + newSetlists > 0 { parts.append("Added \(Self.counts(r.added, newSetlists)).") }
+        if r.replaced + r.replacedSetlists > 0 { parts.append("Replaced \(Self.counts(r.replaced, r.replacedSetlists)).") }
+        if parts.isEmpty {
+            parts = ["Nothing new: you already have everything in this file."]
+        } else if r.unchanged > 0 {
+            parts.append("You already had \(Self.counts(r.unchanged, 0)).")
+        }
+        let summary = parts.joined(separator: " ")
+        importSummary = summary
+        append(.sys, "Imported “\(fileName)”: \(summary)")
+        scheduleSave()
     }
 
     func revealSetlistsFolder() {

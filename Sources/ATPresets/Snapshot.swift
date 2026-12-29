@@ -31,6 +31,8 @@ extension AppModel {
         case "librarysearch": librarySearch = parts.count > 1 ? parts[1] : ""
         case "selectlib":   // selectlib:<preset name>
             if parts.count > 1, let p = library.first(where: { $0.name == parts[1] }) { selectInLibrary(p.id) }
+        case "selectall": selectInLibrary(Set(library.map(\.id)))
+        case "artist": filterLibrary(parts.count > 1 ? .artist(parts[1]) : .all)
         case "picker": openPicker()
         case "pickersearch": picker?.search = parts.count > 1 ? parts[1] : ""
         case "pickerdown": pickerMoveHighlight(1)

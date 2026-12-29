@@ -101,6 +101,13 @@ struct ParamDefTests {
         #expect(def("key").display(9) == "A")
     }
 
+    @Test("default CCs, in the order of Auto-Tune's MIDI Control Assignments; 13 (Target Notes Via MIDI) stays free")
+    func defaultCCs() {
+        let ordered = ParamDef.inPluginOrder(ParamDef.autoTuneDefaults)
+        #expect(ordered.mappable.map(\.cc) == [1, 3, 5, 7, 9, 11, 2, 4, 6, 8, 10, 12, 14, 15])
+        #expect(ordered.other.isEmpty)
+    }
+
     @Test("defaults: unique ids, valid CCs, defaults inside their ranges")
     func defaultsSane() {
         let all = ParamDef.autoTuneDefaults

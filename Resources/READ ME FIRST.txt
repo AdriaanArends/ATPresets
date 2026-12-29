@@ -1,5 +1,19 @@
-ATPresets 1.3 — quick start
+ATPresets 1.4 — quick start
 ===========================
+
+New in 1.4
+- Artists: each preset can have an artist. All Presets is grouped by artist and has a filter.
+  Select several presets (⇧-click, ⌘-click or ⌘A) to set their artist in one go.
+- Export and import: File › Export Setlist… or Export All Presets and Setlists… (⇧⌘E) makes one
+  .atpresets file. Import it with File › Import… (⇧⌘I) or drop it on the window.
+- SHOW mode warns you: NOT SENT when Auto-Tune doesn't have the song on screen yet (click it or
+  press ⌘R to send), and NO MIDI OUTPUT when the MIDI bus is offline.
+- The CC Map starts with new CC numbers (Retune Speed 1, Key 3, Scale 5, Flex-Tune 7, Humanize 9,
+  Natural Vibrato 11). If you update, your own CC map stays as it is; "Reset CC map" switches to
+  the new numbers. They must be the same in Auto-Tune's MIDI Control Assignments.
+- A clearer window: nothing is cut off in a small window any more, notes stay visible in SHOW mode,
+  and artist names are easier to read. The smallest window is slightly wider.
+- If the settings file can't be read, the app keeps a copy and tells you.
 
 New in 1.3
 - All Presets and Setlists are separate. All Presets holds every preset you have; a setlist is
@@ -71,7 +85,7 @@ Requirements
 
 6. Presets and setlists
    - The list on the left has two tabs (PRESET mode): "Setlist" (⌘L) and "All Presets" (⇧⌘L).
-   - All Presets: every preset, alphabetical, with a search field. + creates a preset, − deletes it
+   - All Presets: every preset, grouped by artist, with a search field and an artist filter. + creates a preset, − deletes it
      (also from every setlist it's in — the app asks first). "Add to Setlist" puts the selected one
      in the current setlist, after the current song. Presets in the current setlist have a ♫ mark.
    - Setlist: the songs of the current show in order — drag to reorder. Add (⇧⌘A) opens the search:
@@ -81,11 +95,11 @@ Requirements
    - Adding songs in SHOW mode never changes or sends the current song.
 
 7. Import a song list
-   File › Import Songs from File… (⇧⌘I), or drag a file onto the window: a text, Word, PDF file or a
+   File › Import… (⇧⌘I), or drag a file onto the window: a text, Word, PDF file or a
    photo/screenshot of a setlist with song names and keys (e.g. "Halo - Am"). Check the list, choose
    where it goes (the current setlist, a new setlist named after the file, or All Presets only),
-   then import. Songs you already have a preset for (same name and key) use that preset; the others
-   become new presets with their Key and Scale set. Nothing is sent while importing.
+   then import. Songs you already have a preset for (same name, artist and key) use that
+   preset; the others become new presets with their Key and Scale set. Nothing is sent while importing.
 
 8. Controllers
    Plug in a MIDI controller (or use another IAC bus, e.g. from a Stream Deck),
@@ -100,4 +114,5 @@ When reporting a problem
 - Open the MIDI Monitor (⇧⌘M), reproduce the problem, and send a screenshot of it.
 - Your presets and settings are stored in ~/Library/Application Support/ATPresets/
   presets.json holds All Presets; the "Setlists" folder has one small file per setlist (the order of
-  its songs). Copy the whole folder to move everything to another Mac.
+  its songs). To move your presets and setlists to another Mac, use File › Export All Presets
+  and Setlists…; copy the whole folder to take the CC map and controller settings along too.

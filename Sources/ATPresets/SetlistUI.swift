@@ -49,22 +49,69 @@ enum SetlistUI {
     }
 
     /// Deletes a preset from All Presets, after saying which setlists lose it.
-    static func deletePreset(_ model: AppModel, _ id: UUID?) {
-        guard let id, let p = model.preset(id) else { return }
-        let used = model.setlists(containing: id)
-        let name = p.name.isEmpty ? "Untitled" : p.name
-        let info = used.isEmpty ? "It isn't in any setlist."
-            : "It is also removed from \(used.count == 1 ? "the setlist" : "\(used.count) setlists:") \(used.map { "“\($0)”" }.joined(separator: ", "))."
-        guard confirm("Delete the preset “\(name)”?", info, ok: "Delete", destructive: true) else { return }
-        model.deletePreset(id)
+    static func deletePresets(_ model: AppModel, _ ids: Set<UUID>) {
+        let presets = model.library.filter { ids.contains($0.id) }
+        guard let p = presets.first else { return }
+        let one = presets.count == 1
+        let used = model.savedSetlists.filter { name in model.setlistOrder[name]?.contains(where: ids.contains) == true }
+        let info = used.isEmpty ? (one ? "It isn't in any setlist." : "None of them is in a setlist.")
+            : "\(one ? "It is" : "They are") also removed from \(used.count == 1 ? "the setlist" : "\(used.count) setlists:") \(used.map { "“\($0)”" }.joined(separator: ", "))."
+        guard confirm(one ? "Delete the preset “\(p.name.isEmpty ? "Untitled" : p.name)”?" : "Delete \(presets.count) presets?",
+                      info, ok: "Delete", destructive: true) else { return }
+        model.deletePresets(ids)
     }
 
-    /// File › Import Songs from File…
+    /// Asks for an artist's new name. An existing name joins the two.
+    static func renameArtist(_ model: AppModel, _ old: String) {
+        guard let new = askText(title: "Rename artist", message: "New name for “\(old)”, in all its presets. The name of an artist you already have joins the two.",
+                                defaultValue: old, ok: "Rename") else { return }
+        model.renameArtist(old, to: new)
+    }
+
+    /// Right-click › Set Artist › New Artist…
+    static func newArtist(_ model: AppModel, for ids: Set<UUID>) {
+        guard let name = askText(title: "New artist", message: "Set for \(ids.count == 1 ? "this preset" : "\(ids.count) presets").",
+                                 defaultValue: "", ok: "Set Artist") else { return }
+        model.setArtist(name, for: ids)
+    }
+
+    // MARK: Export
+
+    static func exportSetlist(_ model: AppModel) {
+        guard let name = model.currentSetlist else { return }
+        export(model, .setlist(name), name: name)
+    }
+
+    static func exportEverything(_ model: AppModel) {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        export(model, .everything, name: "ATPresets \(f.string(from: Date()))")
+    }
+
+    /// Asks where to save, and exports there.
+    static func export(_ model: AppModel, _ scope: AppModel.ExportScope, name: String) {
+        let panel = NSSavePanel()
+        panel.title = "Export"
+        panel.prompt = "Export"
+        panel.message = "The file can be imported in ATPresets on any Mac (File › Import…)."
+        panel.allowedContentTypes = [PresetExportFile.contentType]
+        panel.nameFieldStringValue = (SetlistFile.sanitizeName(name) ?? "Presets") + "." + PresetExportFile.fileExtension
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try model.export(scope, to: url)
+        } catch {
+            let a = NSAlert(error: error)
+            a.messageText = "The export could not be saved"
+            a.informativeText = error.localizedDescription
+            a.runModal()
+        }
+    }
+
+    /// File › Import…
     static func importFromFile(_ model: AppModel) {
         let panel = NSOpenPanel()
-        panel.title = "Import Songs"
-        panel.message = "Choose a song list (text, Word, PDF or a photo) with song names and keys."
-        panel.prompt = "Read Songs"
+        panel.title = "Import"
+        panel.message = "Choose a song list (text, Word, PDF or a photo) with song names and keys, or a file exported from ATPresets."
+        panel.prompt = "Import"
         panel.allowedContentTypes = SongListReader.supportedTypes
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -86,6 +133,22 @@ enum SetlistUI {
         b.hasDestructiveAction = destructive
         a.addButton(withTitle: "Cancel")
         return a.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Asks for a text (nil = cancelled or empty).
+    private static func askText(title: String, message: String, defaultValue: String, ok: String) -> String? {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = message
+        let field = NSTextField(string: defaultValue)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        a.accessoryView = field
+        a.addButton(withTitle: ok)
+        a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = field
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        let s = Preset.cleanArtist(field.stringValue)
+        return s.isEmpty ? nil : s
     }
 
     /// Asks for a setlist name. Keeps the dialog open (with a hint) while the name is empty or taken.
@@ -133,6 +196,7 @@ struct SetlistMenuItems: View {
         Button("Rename Setlist…") { SetlistUI.rename(model) }.disabled(model.currentSetlist == nil)
         Button("Duplicate Setlist…") { SetlistUI.duplicate(model) }.disabled(model.currentSetlist == nil)
         Button("Remove All Songs…") { SetlistUI.clear(model) }.disabled(model.presets.isEmpty)
+        Button("Export Setlist…") { SetlistUI.exportSetlist(model) }.disabled(model.currentSetlist == nil)
         if let name = model.currentSetlist {
             Button("Delete Setlist “\(name)”…") { SetlistUI.delete(model, name) }
         }

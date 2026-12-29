@@ -34,7 +34,7 @@ struct ContentView: View {
                         .padding(8)
                     VStack(spacing: 10) {
                         if model.importBusy { ProgressView() }
-                        Text(model.importBusy ? "Reading songs…" : "Drop to import songs and keys")
+                        Text(model.importBusy ? "Reading songs…" : "Drop to import a song list or an ATPresets export")
                             .font(.title2.weight(.semibold))
                     }
                     .padding(24)
@@ -56,6 +56,19 @@ struct ContentView: View {
         } message: {
             Text(model.startupWarning ?? "")
         }
+        .alert("Already in ATPresets", isPresented: Binding(get: { model.pendingImport != nil },
+                                                            set: { if !$0 { model.pendingImport = nil } }),
+               presenting: model.pendingImport) { pending in
+            Button("Keep Both") { model.finishImport(pending, .keepBoth) }
+            Button("Replace Mine", role: .destructive) { model.finishImport(pending, .replace) }
+            Button("Cancel", role: .cancel) { model.pendingImport = nil }
+        } message: { Text($0.message) }
+        .alert("Import finished", isPresented: Binding(get: { model.importSummary != nil },
+                                                       set: { if !$0 { model.importSummary = nil } })) {
+            Button("OK") { model.importSummary = nil }
+        } message: {
+            Text(model.importSummary ?? "")
+        }
         .alert("Import failed", isPresented: Binding(get: { model.importError != nil },
                                                      set: { if !$0 { model.importError = nil } })) {
             Button("OK") { model.importError = nil }
@@ -71,12 +84,13 @@ struct ContentView: View {
             HSplitView {
                 PresetListView()
                     .frame(minWidth: 210, idealWidth: 270, maxWidth: 380, maxHeight: .infinity)
-                Group {
+                ZStack {
                     if model.showMonitor {
                         VSplitView {
-                            ShowView().frame(minHeight: 380, maxHeight: .infinity)
+                            // Tall enough for a warning, the song, the tiles and the first lines of the notes.
+                            ShowView().frame(minHeight: 480, maxHeight: .infinity)
                             // Capped so the stage info always keeps most of the height.
-                            MonitorView().frame(minHeight: 110, idealHeight: 180, maxHeight: 260)
+                            MonitorView().frame(minHeight: 100, idealHeight: 180, maxHeight: 260)
                         }
                     } else {
                         VStack(spacing: 0) {
@@ -86,7 +100,8 @@ struct ContentView: View {
                         }
                     }
                 }
-                .frame(minWidth: 600, maxWidth: .infinity, maxHeight: .infinity)
+                // As wide as the editor and setup panes together, so the song list keeps its width in both modes.
+                .frame(minWidth: 861, maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             editSplit
@@ -97,9 +112,11 @@ struct ContentView: View {
         HSplitView {
             PresetListView()
                 .frame(minWidth: 210, idealWidth: 270, maxWidth: 380, maxHeight: .infinity)
-            PresetEditorView()
-                .frame(minWidth: 420, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
-            Group {
+            // In a container: when the editor swaps its content (nothing / one / several presets selected)
+            // the split view would otherwise see a new pane and shrink the sidebar.
+            ZStack { PresetEditorView() }
+                .frame(minWidth: 450, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            ZStack {   // a container, for the same reason: showing or hiding the monitor keeps the width
                 if model.showMonitor {
                     VSplitView {
                         SetupView().frame(minHeight: 220, idealHeight: 380)
@@ -113,7 +130,7 @@ struct ContentView: View {
                     }
                 }
             }
-            .frame(minWidth: 380, idealWidth: 460, maxHeight: .infinity)
+            .frame(minWidth: 410, idealWidth: 460, maxHeight: .infinity)
         }
     }
 }
@@ -138,7 +155,7 @@ struct ModeBar: View {
                       systemImage: "dot.radiowaves.left.and.right")
                     .foregroundStyle(.red)
             } else {
-                Text("Editing — nothing is sent until you press Test")
+                Text("Editing")
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -187,8 +204,6 @@ private struct SetlistPane: View {
             if model.currentSetlist == nil {
                 ContentUnavailableView {
                     Label("No setlist", systemImage: "music.note.list")
-                } description: {
-                    Text("A setlist is the songs of one show, in order, picked from All Presets.")
                 } actions: {
                     Button("New Setlist…") { SetlistUI.newSetlist(model) }
                     if !model.savedSetlists.isEmpty {
@@ -215,14 +230,22 @@ private struct SetlistPane: View {
                         let notSent = p.id == model.selectedID && model.currentSongNotSent
                         HStack(spacing: 6) {
                             Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                            Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1)
+                            Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1).layoutPriority(1)   // the artist shrinks first
                             Spacer(minLength: 4)
+                            if model.setlistIsMixed, !p.artist.isEmpty {
+                                ViewThatFits(in: .horizontal) {   // whole, shortened, or left out: never a single letter
+                                    Text(p.artist).lineLimit(1)
+                                    Text(p.artist).lineLimit(1).frame(width: 64, alignment: .trailing)
+                                    Color.clear.frame(width: 0, height: 0)
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
                             if notSent {
                                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                                     .help("Not sent to Auto-Tune yet — click to send")
                             }
                             if !p.notes.isEmpty { Image(systemName: "note.text").foregroundStyle(.secondary) }
-                            Text(p.shortKeyName(model.config.params)).font(.caption).foregroundStyle(.secondary)
+                            Text(p.shortKeyName(model.config.params)).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                         }
                         .contentShape(Rectangle())
                         // The list ignores a click on the song that's already selected, so an unsent one
@@ -265,54 +288,46 @@ private struct LibraryPane: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let shown = model.librarySorted(matching: model.librarySearch)
+        let sections = model.librarySections
+        // Headings only once artists are in use, and not when the filter already says whose they are.
+        let headings = model.libraryArtist == .all && !model.artists.isEmpty
         VStack(spacing: 0) {
             TextField("Search presets", text: Binding(get: { model.librarySearch }, set: { model.librarySearch = $0 }))
                 .textFieldStyle(.roundedBorder)
-                .padding(.horizontal, 8).padding(.vertical, 6)
+                .padding(.horizontal, 8).padding(.top, 6)
+            HStack {
+                ArtistFilterMenu()
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
             Divider()
-            if shown.isEmpty {
+            if sections.isEmpty {
                 ContentUnavailableView(model.library.isEmpty ? "No presets" : "No match",
                                        systemImage: "magnifyingglass",
-                                       description: Text(model.library.isEmpty ? "Create one with +." : "No preset name or key matches “\(model.librarySearch)”."))
+                                       description: Text(model.library.isEmpty ? "Create one with +." : "No preset name, artist or key matches “\(model.librarySearch)”\(model.libraryArtist == .all ? "" : " in \(ArtistFilterPicker.label(model.libraryArtist))")."))
                     .frame(maxHeight: .infinity)
             } else {
-                List(selection: Binding(get: { model.libraryID }, set: { if let id = $0 { model.selectInLibrary(id) } })) {
-                    ForEach(shown) { p in
-                        let inSet = model.isInCurrentSetlist(p.id)
-                        HStack(spacing: 6) {
-                            Text(p.name.isEmpty ? "Untitled" : p.name).lineLimit(1)
-                            Spacer(minLength: 4)
-                            if inSet {
-                                Image(systemName: "music.note.list").foregroundStyle(Color.accentColor)
-                                    .help("In “\(model.setlistTitle)”")
+                List(selection: Binding(get: { model.libraryIDs }, set: { model.selectInLibrary($0) })) {
+                    ForEach(sections, id: \.artist) { section in
+                        if headings {
+                            Section(section.artist.isEmpty ? "No Artist" : section.artist) {
+                                ForEach(section.presets) { LibraryRow(preset: $0) }
                             }
-                            Text(p.shortKeyName(model.config.params)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        .tag(p.id)
-                        .contextMenu {
-                            if let name = model.currentSetlist {
-                                if inSet {
-                                    Button("Remove from “\(name)”") { model.removeFromSetlist(p.id) }
-                                } else {
-                                    Button("Add to “\(name)”") { model.addToSetlist([p.id], after: model.selectedID) }
-                                }
-                            }
-                            Button("Duplicate") { model.selectInLibrary(p.id); model.duplicatePreset() }
-                            Divider()
-                            Button("Delete…") { SetlistUI.deletePreset(model, p.id) }
+                        } else {
+                            ForEach(section.presets) { LibraryRow(preset: $0) }
                         }
                     }
                 }
+                .id(headings)   // rebuilt when headings come or go: changing them in place upsets the table
             }
             Divider()
             HStack(spacing: 4) {
                 Button { model.addPreset() } label: { Image(systemName: "plus") }.help("New preset (⇧⌘N)")
                 Button { model.duplicatePreset() } label: { Image(systemName: "plus.square.on.square") }.help("Duplicate preset (⌘D)")
                     .disabled(model.libraryID == nil)
-                Button { SetlistUI.deletePreset(model, model.libraryID) } label: { Image(systemName: "minus") }
-                    .help("Delete preset (also from every setlist it's in)")
-                    .disabled(model.libraryID == nil)
+                Button { SetlistUI.deletePresets(model, model.libraryIDs) } label: { Image(systemName: "minus") }
+                    .help("Delete the selected presets (also from every setlist they're in)")
+                    .disabled(model.libraryIDs.isEmpty)
                 Spacer()
                 Text("\(model.library.count)").font(.caption).foregroundStyle(.secondary).help("\(model.library.count) presets")
                 AddToSetlistButton()
@@ -323,17 +338,61 @@ private struct LibraryPane: View {
     }
 }
 
+private struct LibraryRow: View {
+    @Environment(AppModel.self) private var model
+    let preset: Preset
+
+    var body: some View {
+        let inSet = model.isInCurrentSetlist(preset.id)
+        HStack(spacing: 6) {
+            Text(preset.name.isEmpty ? "Untitled" : preset.name).lineLimit(1)
+            Spacer(minLength: 4)
+            if inSet {
+                Image(systemName: "music.note.list").foregroundStyle(Color.accentColor)
+                    .help("In “\(model.setlistTitle)”")
+            }
+            Text(preset.shortKeyName(model.config.params)).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+        }
+        .tag(preset.id)
+        .contextMenu {
+            // Right-clicking one of several selected presets is about all of them.
+            let ids = model.libraryIDs.contains(preset.id) ? model.libraryIDs : [preset.id]
+            if let name = model.currentSetlist {
+                if ids.count == 1 && inSet {
+                    Button("Remove from “\(name)”") { model.removeFromSetlist(preset.id) }
+                } else {
+                    Button("Add to “\(name)”") {
+                        model.addToSetlist(ids.count == 1 ? [preset.id] : model.librarySelection, after: model.selectedID)
+                    }
+                }
+            }
+            if ids.count == 1 {
+                Button("Duplicate") { model.selectInLibrary(preset.id); model.duplicatePreset() }
+            }
+            Menu("Set Artist") {
+                ForEach(model.artists, id: \.self) { a in Button(a) { model.setArtist(a, for: ids) } }
+                Divider()
+                Button("New Artist…") { SetlistUI.newArtist(model, for: ids) }
+                Button("No Artist") { model.setArtist("", for: ids) }
+            }
+            Button("Export…") { SetlistUI.export(model, .presets(ids), name: ids.count == 1 ? preset.name : "Presets") }
+            Divider()
+            Button(ids.count == 1 ? "Delete…" : "Delete \(ids.count) Presets…") { SetlistUI.deletePresets(model, ids) }
+        }
+    }
+}
+
 /// All Presets footer: puts the selected preset into the current setlist, after the current song.
 private struct AddToSetlistButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let id = model.libraryID, model.currentSetlist != nil {
-            if model.isInCurrentSetlist(id) {
+        if !model.libraryIDs.isEmpty, model.currentSetlist != nil {
+            if model.libraryIDs.allSatisfy(model.isInCurrentSetlist) {
                 Label("In Setlist", systemImage: "checkmark").foregroundStyle(.secondary).labelStyle(.titleAndIcon)
-                    .help("This preset is in “\(model.setlistTitle)”")
+                    .help("In “\(model.setlistTitle)”")
             } else {
-                Button { model.addToSetlist([id], after: model.selectedID) } label: {
+                Button { model.addToSetlist(model.librarySelection, after: model.selectedID) } label: {
                     Label("Add to Setlist", systemImage: "text.badge.plus")
                 }
                 .help("Add to “\(model.setlistTitle)”, after the current song")
@@ -348,7 +407,9 @@ struct PresetEditorView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let p = model.editingPreset {
+        if model.sidebarTab == .library, model.libraryIDs.count > 1 {
+            MultiPresetView()
+        } else if let p = model.editingPreset {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     GroupBox {
@@ -359,6 +420,12 @@ struct PresetEditorView: View {
                                 filter: { Preset.clampName($0.replacingOccurrences(of: "\n", with: " ")) },
                                 font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .title3).pointSize),
                                 resetKey: p.id)
+                            HStack {
+                                Text("Artist")
+                                ArtistField(value: p.artist, artists: model.artists, placeholder: "No artist", resetKey: p.id,
+                                            onCommit: { model.setArtist($0, for: [p.id]) })
+                                    .frame(maxWidth: 280)
+                            }
                             SetlistMembership(preset: p)
                             HStack {
                                 Toggle("Send Program Change on recall", isOn: Binding(
@@ -384,21 +451,17 @@ struct PresetEditorView: View {
                     }
 
                     GroupBox("Auto-Tune parameters") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                                ForEach(model.config.params.filter(\.enabled)) { def in
-                                    ParamRow(def: def)
-                                }
-                            }
+                        // One grid, so the disabled parameters line up with the enabled ones.
+                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                            ForEach(model.config.params.filter(\.enabled)) { def in ParamRow(def: def) }
                             let disabled = model.config.params.filter { !$0.enabled }
                             if !disabled.isEmpty {
                                 Toggle("Show \(disabled.count) disabled parameters (enable them in CC Map)", isOn: Binding(
                                     get: { model.showDisabledParams }, set: { model.showDisabledParams = $0 }))
                                     .toggleStyle(.checkbox).controlSize(.small).foregroundStyle(.secondary)
+                                    .padding(.vertical, 2)
                                 if model.showDisabledParams {
-                                    Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                                        ForEach(disabled) { def in ParamRow(def: def) }
-                                    }
+                                    ForEach(disabled) { def in ParamRow(def: def) }
                                 }
                             }
                         }
@@ -422,6 +485,7 @@ struct PresetEditorView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
                             .frame(minHeight: 100)
+                            .padding(4)
                     } label: {
                         HStack {
                             Text("Notes")
@@ -429,6 +493,7 @@ struct PresetEditorView: View {
                             Text("\(p.notes.count) / \(Preset.maxNotesLength)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(p.notes.count >= Preset.maxNotesLength ? .red : .secondary)
+                                .padding(.trailing, 8)
                         }
                     }
                 }
@@ -441,7 +506,7 @@ struct PresetEditorView: View {
                                            description: Text("Select a preset in All Presets, or create one with +."))
                 } else if model.currentSetlist == nil {
                     ContentUnavailableView("Start with a setlist", systemImage: "music.note.list",
-                                           description: Text("Create one with New Setlist… (⌘N) and type your song names, or import a song list (⇧⌘I). Presets are also made and edited in All Presets."))
+                                           description: Text("Create a new Setlist (⌘N)"))
                 } else {
                     ContentUnavailableView(model.presets.isEmpty ? "No songs in this setlist" : "No song selected",
                                            systemImage: "slider.horizontal.3",
@@ -500,7 +565,7 @@ struct ParamRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .frame(minWidth: 160)
+            .frame(minWidth: 110)
             Group {
                 if def.kind == .continuous {
                     HStack(spacing: 4) {
@@ -759,12 +824,6 @@ struct ConnectionsView: View {
                                 .foregroundStyle(model.isRemoteEnabled(c) ? .green : .secondary)
                         }
                     }
-                    if let out = model.output {
-                        Text("\(out.name) is the output bus — never listened to, so nothing can loop back.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text("Inputs only trigger mapped actions; nothing is passed through to the output.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(4)
@@ -809,9 +868,6 @@ struct ConnectionsView: View {
                         Text("Press a button / key on your controller for “\(a.label)”…")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    Text("Match each button's type on your controller: Momentary = sends on when pressed, off when released. Toggle = latching button that alternates on/off with each press.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(4)
             }
@@ -1020,7 +1076,7 @@ struct MonitorCollapsedBar: View {
     var body: some View {
         HStack {
             Text("MIDI Monitor").font(.headline)
-            Text("hidden · \(model.log.count) lines").font(.caption).foregroundStyle(.secondary)
+            Text("hidden · \(model.log.count) line\(model.log.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
             Spacer()
             Button { model.showMonitor = true } label: { Label("Show", systemImage: "chevron.up") }
                 .buttonStyle(.borderless)
@@ -1039,9 +1095,12 @@ struct MonitorView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text("MIDI Monitor").font(.headline).lineLimit(1).fixedSize()
-                Text(model.output.map { "→ \($0.name)" } ?? "→ no output")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    .layoutPriority(-1)   // the destination name shrinks first, labels never wrap
+                ViewThatFits(in: .horizontal) {   // the destination name, left out when there's no room for it
+                    Text(model.output.map { "→ \($0.name)" } ?? "→ no output")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .layoutPriority(-1)
                 Spacer(minLength: 4)
                 Group {
                     Toggle("IN", isOn: $model.config.showIncoming).help("Show messages from controllers")
@@ -1074,6 +1133,12 @@ struct MonitorView: View {
                     .padding(6)
                 }
                 .background(Color(nsColor: .textBackgroundColor))
+                .task {   // opened: start at the newest line; again once the pane has its final height
+                    for _ in 0..<3 {
+                        if model.followLog, let id = model.log.last?.id { proxy.scrollTo(id, anchor: .bottom) }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
                 .onChange(of: model.log.last?.id) { _, id in
                     if model.followLog, let id { proxy.scrollTo(id, anchor: .bottom) }
                 }

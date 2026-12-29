@@ -69,29 +69,30 @@ struct ParamDef: Codable, Identifiable, Hashable {
 }
 
 extension ParamDef {
-    /// Defaults modelled on Auto-Tune Realtime Advanced (UAD). CC numbers are placeholders
-    /// in the MIDI "undefined" ranges — enter the same numbers in Auto-Tune's Preferences.
+    /// Defaults modelled on Auto-Tune Realtime Advanced (UAD). The CC numbers must match the
+    /// "MIDI Control Assignments" in Auto-Tune's Preferences: left column odd (1–11), right column
+    /// 2–12, 14, 15. CC 13 is kept free for its "Target Notes Via MIDI", which isn't a preset value.
     static let autoTuneDefaults: [ParamDef] = [
         // Auto-Tune's own CC values per key (not an even spread over 0…127).
         ParamDef(id: "key", name: "Key", kind: .discrete, defaultValue: 0,
-                 options: keyOptions, optionValues: keyValues, cc: 21),
+                 options: keyOptions, optionValues: keyValues, cc: 3),
         // Auto-Tune's Scale CC values; only the three scales a setlist needs (Auto-Tune has 29).
         ParamDef(id: "scale", name: "Scale", kind: .discrete, defaultValue: 0,
-                 options: scaleOptions, optionValues: scaleValues, cc: 22),
-        ParamDef(id: "retuneSpeed", name: "Retune Speed", kind: .continuous, min: 0, max: 400, defaultValue: 20, unit: "ms", cc: 23),
-        ParamDef(id: "humanize", name: "Humanize", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 24),
-        ParamDef(id: "flexTune", name: "Flex-Tune", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 25),
-        ParamDef(id: "naturalVibrato", name: "Natural Vibrato", kind: .continuous, min: -12, max: 12, defaultValue: 0, unit: "dB", decimals: 1, cc: 26),
+                 options: scaleOptions, optionValues: scaleValues, cc: 5),
+        ParamDef(id: "retuneSpeed", name: "Retune Speed", kind: .continuous, min: 0, max: 400, defaultValue: 20, unit: "ms", cc: 1),
+        ParamDef(id: "humanize", name: "Humanize", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 9),
+        ParamDef(id: "flexTune", name: "Flex-Tune", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 7),
+        ParamDef(id: "naturalVibrato", name: "Natural Vibrato", kind: .continuous, min: -12, max: 12, defaultValue: 0, unit: "dB", decimals: 1, cc: 11),
         // Create Vibrato (Advanced View) — disabled by default
         ParamDef(id: "vibShape", name: "Vibrato Shape", kind: .discrete, defaultValue: 0,
-                 options: ["No Vibrato", "Sine", "Square", "Sawtooth"], cc: 85, enabled: false),
-        ParamDef(id: "vibRate", name: "Vibrato Rate", kind: .continuous, min: 0.1, max: 10, defaultValue: 5.5, unit: "Hz", decimals: 1, cc: 86, enabled: false),
-        ParamDef(id: "vibOnsetDelay", name: "Onset Delay", kind: .continuous, min: 0, max: 1000, defaultValue: 500, unit: "ms", cc: 87, enabled: false),
-        ParamDef(id: "vibOnsetRate", name: "Onset Rate", kind: .continuous, min: 0, max: 1000, defaultValue: 500, unit: "ms", cc: 88, enabled: false),
-        ParamDef(id: "vibVariation", name: "Variation", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 89, enabled: false),
-        ParamDef(id: "vibPitch", name: "Pitch Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, unit: "cents", cc: 90, enabled: false),
-        ParamDef(id: "vibAmplitude", name: "Amplitude Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 102, enabled: false),
-        ParamDef(id: "vibFormant", name: "Formant Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 103, enabled: false),
+                 options: ["No Vibrato", "Sine", "Square", "Sawtooth"], cc: 2, enabled: false),
+        ParamDef(id: "vibRate", name: "Vibrato Rate", kind: .continuous, min: 0.1, max: 10, defaultValue: 5.5, unit: "Hz", decimals: 1, cc: 4, enabled: false),
+        ParamDef(id: "vibOnsetDelay", name: "Onset Delay", kind: .continuous, min: 0, max: 1000, defaultValue: 500, unit: "ms", cc: 8, enabled: false),
+        ParamDef(id: "vibOnsetRate", name: "Onset Rate", kind: .continuous, min: 0, max: 1000, defaultValue: 500, unit: "ms", cc: 10, enabled: false),
+        ParamDef(id: "vibVariation", name: "Variation", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 6, enabled: false),
+        ParamDef(id: "vibPitch", name: "Pitch Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, unit: "cents", cc: 12, enabled: false),
+        ParamDef(id: "vibAmplitude", name: "Amplitude Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 14, enabled: false),
+        ParamDef(id: "vibFormant", name: "Formant Amount", kind: .continuous, min: 0, max: 100, defaultValue: 0, cc: 15, enabled: false),
     ]
 
     /// The order of Auto-Tune's own "MIDI Control Assignments" list (left column, then right).
@@ -161,8 +162,19 @@ struct Preset: Codable, Identifiable, Hashable {
     static let maxNotesLength = 350
     static func clampNotes(_ s: String) -> String { String(s.prefix(maxNotesLength)) }
 
+    static let maxArtistLength = 40
+    /// Trimmed, on one line and at most `maxArtistLength` characters.
+    static func cleanArtist(_ s: String) -> String {
+        String(s.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces).prefix(maxArtistLength))
+            .trimmingCharacters(in: .whitespaces)
+    }
+    /// Artist names are the same regardless of capitals.
+    static func sameArtist(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
+
     var id = UUID()
     var name: String
+    /// Whose song this is ("" = not set). The same song for two artists is two presets.
+    var artist: String = ""
     var notes: String = ""
     var values: [String: Double] = [:]
     /// Optional Program Change sent before the CCs on recall (e.g. to switch a Console scene).
@@ -187,6 +199,30 @@ struct Preset: Codable, Identifiable, Hashable {
     static func fromDefaults(_ name: String, params: [ParamDef]) -> Preset {
         Preset(name: name, values: Dictionary(uniqueKeysWithValues: params.map { ($0.id, $0.defaultValue) }))
     }
+}
+
+extension Preset {
+    /// Files written before presets had an artist don't have that key.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(UUID.self, forKey: .id),
+                  name: try c.decode(String.self, forKey: .name),
+                  artist: try c.decodeIfPresent(String.self, forKey: .artist) ?? "",
+                  notes: try c.decode(String.self, forKey: .notes),
+                  values: try c.decode([String: Double].self, forKey: .values),
+                  programChange: try c.decodeIfPresent(Int.self, forKey: .programChange))
+    }
+
+    /// Texts cut to the lengths the app allows (files can be edited by hand).
+    func limited() -> Preset {
+        var p = self
+        p.name = Preset.clampName(name); p.notes = Preset.clampNotes(notes); p.artist = Preset.cleanArtist(artist)
+        return p
+    }
+
+    /// Everything but the id, to recognise the same preset under another id.
+    var contents: Preset { var p = self; p.id = Preset.noID; return p }
+    private static let noID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 }
 
 // MARK: - Remote control

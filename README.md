@@ -20,12 +20,26 @@ Building needs only the Xcode Command Line Tools. Copy `build/ATPresets.app` to 
    - set *MIDI Input Channel* to 1 (or Omni);
    - under *MIDI Control Assignments*, enter the CC numbers listed in the app's **CC Map** tab.
 
-   The defaults are CC 20–30 for the main controls and CC 85–90 and 102–103 for Create Vibrato. You can change any CC or channel in the app.
+   The defaults are:
+
+   | Parameter | CC | Parameter | CC |
+   |---|---|---|---|
+   | Retune Speed | 1 | Vibrato Shape | 2 |
+   | Key | 3 | Vibrato Rate | 4 |
+   | Scale | 5 | Variation | 6 |
+   | Flex-Tune | 7 | Onset Delay | 8 |
+   | Humanize | 9 | Onset Rate | 10 |
+   | Natural Vibrato | 11 | Pitch Amount | 12 |
+   | | | Amplitude Amount | 14 |
+   | | | Formant Amount | 15 |
+
+   You can change any CC or the channel in the app. A CC map you already have is kept when you update; *Reset CC map* switches it to these numbers.
 
 ## Using it
 
 - **All Presets and setlists**: the sidebar has two tabs in PRESET mode.
-  - *All Presets* (⇧⌘L) is every preset, alphabetical and searchable (by name or key, e.g. `Am`). `+` creates, the duplicate button copies, and `−` deletes. Deleting also removes the preset from every setlist, after asking. *Add to Setlist* puts the selection after the current song.
+  - *All Presets* (⇧⌘L) is every preset, grouped by artist and searchable (by name, artist or key, e.g. `Am`). `+` creates, the duplicate button copies, and `−` deletes. Deleting also removes the preset from every setlist, after asking. *Add to Setlist* puts the selection after the current song.
+  - **Artists**: each preset has an optional *Artist* (in the editor, under its name). The menu above the list filters by artist and can rename or export the one shown. To set the artist of several presets, select them with ⇧-click, ⌘-click or ⌘A and fill in *Artist* (or right-click › *Set Artist*). The same song for two artists is two presets. New presets get the artist of the filter, or of the setlist when all its songs share one.
   - *Setlist* (⌘L) is the songs of the current show, in order; drag to reorder. `−` removes a song from the setlist only.
   - **Add** (⇧⌘A) opens a search sheet: type, Return, type, Return. ↑/↓ choose a row. A name that doesn't exist becomes a new preset. Songs go after the current song, in the order picked. It also works in SHOW mode and never changes or sends the current song.
   - A preset is stored once, so editing it changes it in every setlist (the editor shows which setlists use it).
@@ -47,16 +61,26 @@ Building needs only the Xcode Command Line Tools. Copy `build/ATPresets.app` to 
 
 ## Importing a song list
 
-**File › Import Songs from File… (⇧⌘I)**, or drag a file onto the window. Reads text, CSV, RTF, Word,
+**File › Import… (⇧⌘I)**, or drag a file onto the window. Reads text, CSV, RTF, Word,
 PDF and photos/screenshots/scans (via macOS text recognition). Each line becomes a preset named after the
 song, with Key and Scale set from the key next to it — `Halo - Am`, `Royals (D)`, `1. Song   F# minor`,
 `Am | Song`, `Song, key: Bb`, tables, or a column of names followed by a column of keys.
 
 A review sheet opens first: untick headings, fix names or keys, and choose where the songs go: the current
 setlist, a *new setlist* named after the file, or *All Presets only*. You can also copy the other Auto-Tune
-settings from the selected preset. A song you already have a preset for (same name and key) uses that preset
+settings from the selected preset. *Artist* is set on every new preset; it starts as an artist named in the file name, or the setlist's. A song you already have a preset for (same name, artist and key) uses that preset
 instead of creating a duplicate. Songs already in the current setlist start unticked. Importing never sends
 MIDI and never changes the current song.
+
+## Export and back up
+
+An export is one `.atpresets` file. Import it on any Mac with **File › Import… (⇧⌘I)** or by dropping it on the window.
+
+- **File › Export All Presets and Setlists… (⇧⌘E)**: everything.
+- **File › Export Setlist…**: the current setlist with its presets.
+- One artist: filter All Presets by that artist, then *Export Presets of …* in the same menu. Any selection: right-click › *Export…*.
+
+Importing only adds what you don't have yet; importing the same file twice adds nothing. If a preset or setlist is here in another version, the app asks: *Keep Both*, or *Replace Mine* (after a copy to `Backups/Before import <date>/`). It never sends MIDI. The CC map, MIDI output and remote mapping belong to the Mac and are not in the file.
 
 ## Tests
 
@@ -80,7 +104,7 @@ A documented, MIDI-only alternative also exists: Console's **Plug-In Scenes**, r
 ## Data
 
 Everything is stored in `~/Library/Application Support/ATPresets/` and saved automatically:
-- `presets.json` holds All Presets (format 3).
+- `presets.json` holds All Presets (format 3), each with its artist. A new install starts empty.
 - `Setlists/<name>.json` holds one setlist: the ids of its presets in order, plus its current song.
 - `config.json` holds the CC map, the output, the remote mappings and the current setlist.
 

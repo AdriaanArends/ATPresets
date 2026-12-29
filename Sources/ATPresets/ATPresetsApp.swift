@@ -24,7 +24,7 @@ struct ATPresetsApp: App {
         Window("ATPresets", id: "main") {
             ContentView()
                 .environment(model)
-                .frame(minWidth: 1040, minHeight: 620)
+                .frame(minWidth: 1090, minHeight: 620)
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -38,8 +38,12 @@ struct ATPresetsApp: App {
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                     .disabled(model.currentSetlist == nil)
                 Divider()
-                Button("Import Songs from File…") { SetlistUI.importFromFile(model) }
+                Button("Import…") { SetlistUI.importFromFile(model) }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("Export Setlist…") { SetlistUI.exportSetlist(model) }.disabled(model.currentSetlist == nil)
+                Button("Export All Presets and Setlists…") { SetlistUI.exportEverything(model) }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(model.library.isEmpty)
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Rename Setlist…") { SetlistUI.rename(model) }.disabled(model.currentSetlist == nil)
